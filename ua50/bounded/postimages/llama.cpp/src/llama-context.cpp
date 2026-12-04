@@ -142,6 +142,8 @@ llama_context::llama_context(
 
     cparams.cb_capture = params.cb_capture;
     cparams.cb_capture_user_data = params.cb_capture_user_data;
+    cparams.diagnostic_router_operand = params.diagnostic_router_operand;
+    cparams.diagnostic_router_user_data = params.diagnostic_router_user_data;
     cparams.cb_eval           = params.cb_eval;
     cparams.cb_eval_user_data = params.cb_eval_user_data;
 
@@ -1411,9 +1413,11 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
 
     // the new graph parameters
     // in order to correctly reuse a graph, it's full topology has to be uniquely determined by these parameters
-    const auto gparams = graph_params(res, ubatch, mctx, gtype);
+    auto gparams = graph_params(res, ubatch, mctx, gtype);
+    gparams.diagnostic_router_decode = gtype == LLM_GRAPH_TYPE_DECODER;
 
-    if (!graph_reuse_disable && gf_res_prev_active == res && res->can_reuse(gparams)) {
+    if (!graph_reuse_disable && !cparams.diagnostic_router_operand &&
+        gf_res_prev_active == res && res->can_reuse(gparams)) {
         //LLAMA_LOG_DEBUG("%s: reusing previous graph\n", __func__);
 
         // with pipeline parallelism, the previous graph_compute_async may still be running
@@ -3810,6 +3814,8 @@ llama_context_params llama_context_default_params() {
         /*.defrag_thold                =*/ -1.0f,
         /*.cb_capture                  =*/ nullptr,
         /*.cb_capture_user_data        =*/ nullptr,
+        /*.diagnostic_router_operand   =*/ nullptr,
+        /*.diagnostic_router_user_data =*/ nullptr,
         /*.cb_eval                     =*/ nullptr,
         /*.cb_eval_user_data           =*/ nullptr,
         /*.type_k                      =*/ GGML_TYPE_F16,

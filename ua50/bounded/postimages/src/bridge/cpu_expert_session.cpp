@@ -18,6 +18,16 @@ std::shared_ptr<CpuExpertSession> CpuExpertSession::open_if_requested(const CpuE
  if(!opt || !opt->enabled)return {}; // ordinary caller factory path remains untouched
  if(!opt->admitted_source || !opt->admit_budget)throw std::invalid_argument("explicit source and app budget admission required");
  if((opt->context.cb_capture||opt->context.cb_capture_user_data)&&(!opt->context.cb_capture||opt->context.cb_capture_user_data!=opt->capture_callback_owner.get()))throw std::invalid_argument("owned capture callback binding required");
+ if ((opt->context.diagnostic_router_operand || opt->context.diagnostic_router_user_data) &&
+     (!opt->context.diagnostic_router_operand || !opt->capture_callback_owner ||
+      opt->context.diagnostic_router_user_data != opt->capture_callback_owner.get())) {
+  throw std::invalid_argument("owned private router diagnostic binding required");
+ }
+ if ((opt->projection_observer || opt->projection_observer_data) &&
+     (!opt->projection_observer || !opt->capture_callback_owner ||
+      opt->projection_observer_data != opt->capture_callback_owner.get())) {
+  throw std::invalid_argument("owned projection observer required");
+ }
  if((opt->context.cb_eval||opt->context.cb_eval_user_data)&&(!opt->context.cb_eval||opt->context.cb_eval_user_data!=opt->eval_callback_owner.get()))throw std::invalid_argument("owned eval callback binding required");
  if(!opt->context.n_ctx || opt->context.offload_kqv || opt->context.op_offload || opt->context.flash_attn_type!=LLAMA_FLASH_ATTN_TYPE_DISABLED || opt->context.n_threads<=0 || opt->context.n_threads_batch<=0)throw std::invalid_argument("explicit CPU/context policy required");
  auto out=std::shared_ptr<CpuExpertSession>(new CpuExpertSession());
@@ -65,6 +75,10 @@ std::shared_ptr<CpuExpertSession> CpuExpertSession::open_if_requested(const CpuE
   auto sched=out->context_->get_sched();
   if(ggml_backend_sched_get_n_backends(sched)!=1 || !ggml_backend_is_cpu(ggml_backend_sched_get_backend(sched,0)))throw std::invalid_argument("one CPU backend required");
   if(opt->worker_observer){if(opt->worker_observer_data!=opt->capture_callback_owner.get())throw std::invalid_argument("owned actual worker observer binding");ggml_backend_cpu_set_worker_observer(ggml_backend_sched_get_backend(sched,0),opt->worker_observer,opt->worker_observer_data);}
+  if (opt->projection_observer) {
+   ggml_backend_cpu_set_projection_observer(ggml_backend_sched_get_backend(sched,0),
+       opt->projection_observer, opt->projection_observer_data);
+  }
   ggml_backend_cpu_set_use_ref(ggml_backend_sched_get_backend(sched,0),true); // nonfused, not all-scalar
   llama_set_abort_callback(out->context_.get(),&CpuExpertSession::should_abort,out.get());
   if(out->phase_check_)out->phase_check_("context-ready");

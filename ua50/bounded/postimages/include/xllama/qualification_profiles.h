@@ -6,7 +6,14 @@
 namespace xllama::qualification {
 inline bool same_generation_profile(const generation::Request&a,const generation::Request&b){const auto&x=a.profile;const auto&y=b.profile;return a.id==b.id&&a.prompt==b.prompt&&x.hybrid==y.hybrid&&x.workers==y.workers&&x.context==y.context&&x.prompt_cap==y.prompt_cap&&x.max_new==y.max_new&&x.slots==y.slots&&x.ceiling==y.ceiling;}
 inline void joint_diagnostic_envelope(const gpu_run::Config&c){
- if(c.diagnostics_v3){const auto&p=*c.diagnostics_v3;
+ if(c.operands){
+  const auto& p=c.bounded_diagnostics->limits;
+  const auto& diag=*c.diagnostics;
+  const auto output=diag.output_budget+p.bundle+p.index;
+  dev_run::need(output+control_output_charge<=gpu_diagnostic::Plan::output_ceiling &&
+                diag.memory_budget+p.owner+8*output+retained_charge+c.owned_bytes()<=gpu_diagnostic::Plan::memory_ceiling,
+                "operand mailbox joint retention");
+ }else if(c.diagnostics_v3){const auto&p=*c.diagnostics_v3;
   dev_run::need(p.base.memory_budget+p.graph_memory+p.cross_memory+p.held_memory+p.serializer_charge+retained_charge<=gpu_diagnostic::Plan::memory_ceiling,"mailbox plus optional diagnostic joint64MiB");
   dev_run::need(p.base.output_budget+p.graph_output+p.cross_output+p.held_output+control_output_charge<=gpu_diagnostic::Plan::output_ceiling,"mailbox plus optional encoded output joint2MiB");
  }else if(c.diagnostics){dev_run::need(c.diagnostics->memory_budget+retained_charge<=gpu_diagnostic::Plan::memory_ceiling&&c.diagnostics->output_budget+control_output_charge<=gpu_diagnostic::Plan::output_ceiling,"mailbox plus legacy diagnostic joint envelope");}

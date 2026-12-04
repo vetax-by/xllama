@@ -1455,6 +1455,20 @@ UseGgmlGemm2:;
     // The first chunk comes from our thread_id, the rest will get auto-assigned.
     int current_chunk = ith;
 
+    if (params->projection_observer && nth == 1) {
+        struct ggml_capture_projection_event evidence = {0};
+        evidence.tensor = dst;
+        evidence.query = true;
+        if (params->projection_observer(&evidence, params->projection_observer_data)) {
+            evidence.query = false;
+            evidence.input_type = vec_dot_type;
+            if (src1->type != vec_dot_type) {
+                evidence.input_data = params->wdata;
+                evidence.input_bytes = ggml_row_size(vec_dot_type, ne10) * ne11 * ne12 * ne13;
+            }
+            params->projection_observer(&evidence, params->projection_observer_data);
+        }
+    }
     ggml_capture_worker_sample(params,dst,GGML_CAPTURE_WORKER_DOT_BEFORE,0,UINT32_MAX);
     while (current_chunk < nchunk0 * nchunk1) {
         const int64_t ith0 = current_chunk % nchunk0;
@@ -3285,6 +3299,8 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
         /*.use_ref    =*/ cplan->use_ref,
         /*.worker_observer =*/ cplan->worker_observer,
         /*.worker_observer_data =*/ cplan->worker_observer_data,
+        /*.projection_observer =*/ cplan->projection_observer,
+        /*.projection_observer_data =*/ cplan->projection_observer_data,
     };
 
 #ifdef GGML_USE_OPENMP

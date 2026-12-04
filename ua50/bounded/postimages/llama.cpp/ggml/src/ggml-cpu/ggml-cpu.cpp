@@ -109,6 +109,8 @@ struct ggml_backend_cpu_context {
 
     ggml_capture_worker_callback worker_observer;
     void * worker_observer_data;
+    ggml_capture_projection_callback projection_observer;
+    void * projection_observer_data;
     bool                use_ref;  // use reference implementation
 };
 
@@ -151,6 +153,8 @@ static ggml_backend_graph_plan_t ggml_backend_cpu_graph_plan_create(ggml_backend
     cpu_plan->cplan.use_ref             = cpu_ctx->use_ref;
     cpu_plan->cplan.worker_observer = cpu_ctx->worker_observer;
     cpu_plan->cplan.worker_observer_data = cpu_ctx->worker_observer_data;
+    cpu_plan->cplan.projection_observer = cpu_ctx->projection_observer;
+    cpu_plan->cplan.projection_observer_data = cpu_ctx->projection_observer_data;
 
     return cpu_plan;
 }
@@ -193,6 +197,8 @@ static enum ggml_status ggml_backend_cpu_graph_compute(ggml_backend_t backend, s
     cplan.use_ref             = cpu_ctx->use_ref;
     cplan.worker_observer = cpu_ctx->worker_observer;
     cplan.worker_observer_data = cpu_ctx->worker_observer_data;
+    cplan.projection_observer = cpu_ctx->projection_observer;
+    cplan.projection_observer_data = cpu_ctx->projection_observer_data;
 
     return ggml_graph_compute(cgraph, &cplan);
 }
@@ -239,6 +245,8 @@ ggml_backend_t ggml_backend_cpu_init(void) {
     ctx->use_ref             = false;
     ctx->worker_observer = NULL;
     ctx->worker_observer_data = NULL;
+    ctx->projection_observer = nullptr;
+    ctx->projection_observer_data = nullptr;
 
     ggml_backend_t cpu_backend = new ggml_backend {
         /* .guid    = */ ggml_backend_cpu_guid(),
@@ -291,6 +299,14 @@ void ggml_backend_cpu_set_use_ref(ggml_backend_t backend_cpu, bool use_ref) {
 
     struct ggml_backend_cpu_context * ctx = (struct ggml_backend_cpu_context *)backend_cpu->context;
     ctx->use_ref = use_ref;
+}
+
+void ggml_backend_cpu_set_projection_observer(ggml_backend_t backend,
+        ggml_capture_projection_callback callback, void * data) {
+    GGML_ASSERT(ggml_backend_is_cpu(backend));
+    auto * ctx = static_cast<ggml_backend_cpu_context *>(backend->context);
+    ctx->projection_observer = callback;
+    ctx->projection_observer_data = data;
 }
 
 void ggml_backend_cpu_set_worker_observer(ggml_backend_t backend, ggml_capture_worker_callback callback, void * data) {

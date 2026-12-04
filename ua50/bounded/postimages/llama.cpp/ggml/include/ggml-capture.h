@@ -53,6 +53,17 @@ struct ggml_capture_worker_event {
  uint32_t mxcsr, x87_control, fused_following, expert;
 };
 typedef bool (*ggml_capture_worker_callback)(const struct ggml_capture_worker_event *, void *);
+/* Separate from FP worker accounting. A successful QUERY selects a concrete
+ * generic single-worker dot invocation. Packed data is borrowed during the
+ * callback only. Null with zero bytes means no new packing took place. */
+struct ggml_capture_projection_event {
+ const struct ggml_tensor *tensor;
+ const void *input_data;
+ size_t input_bytes;
+ int32_t input_type;
+ bool query;
+};
+typedef bool (*ggml_capture_projection_callback)(const struct ggml_capture_projection_event *, void *);
 #ifdef __cplusplus
 }
 #endif

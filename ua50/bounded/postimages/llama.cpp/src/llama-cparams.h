@@ -63,6 +63,8 @@ struct llama_cparams {
 
     ggml_capture_callback cb_capture;
         void * cb_capture_user_data;
+    const float * (*diagnostic_router_operand)(void *, int32_t, int32_t, llama_token, uint32_t, size_t *);
+    void * diagnostic_router_user_data;
         ggml_backend_sched_eval_callback cb_eval;
     void * cb_eval_user_data;
 

@@ -7,8 +7,9 @@ import stat
 import subprocess
 import sys
 
-LOCK_SHA = 'a18d4051e6572291d49b8c0a8c70f5ed7a18739cf1d024040f60e4b070b5affd'
+LOCK_SHA = '7ce27624956bc47090b9b3e2a6867a574b29f9f9dfdb0e45d92f5ee24e7c47e1'
 ROOT = pathlib.Path(__file__).resolve().parent
+BASE_PATCH_LOCK = 'ee2b5f939e2ec7b069453ab8d8a3e4693e75258b256727264e757b5987cd3da9'
 
 
 def sha(raw):
@@ -44,9 +45,9 @@ def inventory():
         if len(b) != row['bytes'] or sha(b) != row['sha256']:
             raise ValueError('changed postimage: ' + row['path'])
     actual = {str(p.relative_to(ROOT / 'postimages')).replace('\\', '/') for p in (ROOT / 'postimages').rglob('*') if p.is_file()}
-    if actual != seen or len(seen) != 136:
+    if actual != seen or len(seen) != 150:
         raise ValueError('postimage inventory')
-    if sha(checked_file(ROOT, 'ENGINE-CONTRACT.json').read_bytes()) != lock['engine_sha256']:
+    if sha(checked_file(ROOT, 'ENGINE-CONTRACT.json').read_bytes()) != lock['engine_contract_sha256']:
         raise ValueError('engine association')
     packer = checked_file(ROOT, 'PACKER-SOURCES.json').read_bytes()
     if sha(packer) != lock['packer_source_sha256']:
@@ -71,10 +72,10 @@ def main(source, selected_lock):
     source = pathlib.Path(source).resolve()
     # The original recipe refuses a dirty/wrong-base product, applies the UWP
     # guard and historical patches once, and checks all 102 baseline postimages.
-    subprocess.run([sys.executable, str(ROOT.parent / 'prepare_sources.py'), str(source), str(ROOT.parent), 'patch', lock['base_patch_lock_sha256']], check=True)
+    subprocess.run([sys.executable, str(ROOT.parent / 'prepare_sources.py'), str(source), str(ROOT.parent), 'patch', BASE_PATCH_LOCK], check=True)
     receipt_path = source / 'UA50-SOURCE-RECEIPT.json'
     receipt = json.loads(receipt_path.read_bytes())
-    if receipt['reviewed_patch_lock'] != lock['base_patch_lock_sha256'] or receipt['selected_shipping_files_verified'] != 102:
+    if receipt['reviewed_patch_lock'] != BASE_PATCH_LOCK or receipt['selected_shipping_files_verified'] != 102:
         raise ValueError('baseline composition receipt')
     # Explicit exact postimage replacement; never reapply root patches to the
     # already-patched application checkout on the public fork.
@@ -100,7 +101,7 @@ def main(source, selected_lock):
     verify_composed(source, lock)
     receipt.update(bounded_source_lock=LOCK_SHA,
                    native_manifest_sha256=lock['native_manifest_sha256'],
-                   engine_sha256=lock['engine_sha256'],
+                   engine_sha256=lock['engine_contract_sha256'],
                    packer_source_sha256=lock['packer_source_sha256'],
                    bounded_postimages_verified=len(lock['postimages']),
                    source_only_not_native_qualification=True)

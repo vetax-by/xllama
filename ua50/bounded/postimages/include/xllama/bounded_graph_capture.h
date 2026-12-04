@@ -8,6 +8,7 @@
 #include "bounded_worker_capture.h"
 #include "bounded_observer_capture.h"
 #include "bounded_parameter_capture.h"
+#include "bounded_operand_capture.h"
 #include <memory>
 #include <variant>
 #include "ggml-backend.h"
@@ -16,13 +17,13 @@ namespace xllama::capture {
 /* Context-owned event adapter. Registration is semantic, not a tensor-name
  * lookup at execution time. Raw pointers are used only during their context. */
 struct IndexGroup {
- std::variant<ResidualGroup,StateGroup,GraphGroup,ExpertGroup,LifecycleGroup,ArithmeticGroup,CacheEvidence,WorkerGroup,ObserverGroup,GpuEvidenceGroup,ParameterGroup> value;
+ std::variant<ResidualGroup,StateGroup,GraphGroup,ExpertGroup,LifecycleGroup,ArithmeticGroup,CacheEvidence,WorkerGroup,ObserverGroup,GpuEvidenceGroup,ParameterGroup,OperandGroup> value;
  template<class T>IndexGroup(T g):value(std::move(g)){}
  std::string json()const{return std::visit([](const auto&g){return g.json();},value);}
 };
 class GraphCapture {
  struct Node {ggml_tensor*t;uint32_t id;};
- Plan plan_;Owner owner_;std::unique_ptr<WorkerCapture>worker_;std::unique_ptr<ObserverCapture>observer_;std::unique_ptr<ParameterCapture>parameter_;std::unique_ptr<StateCapture> state_;std::unique_ptr<EdgeCapture> edge_;std::shared_ptr<ExpertCapture> expert_;std::unique_ptr<ArithmeticCapture> arithmetic_;mutable std::vector<Metadata> merged_;std::vector<Node> nodes_;std::vector<Metadata> meta_;std::vector<ResidualGroup> groups_;
+ Plan plan_;Owner owner_;std::unique_ptr<OperandCapture> operands_;std::unique_ptr<WorkerCapture>worker_;std::unique_ptr<ObserverCapture>observer_;std::unique_ptr<ParameterCapture>parameter_;std::unique_ptr<StateCapture> state_;std::unique_ptr<EdgeCapture> edge_;std::shared_ptr<ExpertCapture> expert_;std::unique_ptr<ArithmeticCapture> arithmetic_;mutable std::vector<Metadata> merged_;std::vector<Node> nodes_;std::vector<Metadata> meta_;std::vector<ResidualGroup> groups_;
  uint32_t phase_=0,position_=0,token_=0,next_record_=1,occurrence_seen_=0;uint64_t context_=0,graph_=0,sequence_=0;
  ggml_tensor*add_=nullptr,*out_=nullptr,*a_=nullptr,*b_=nullptr,*direction_=nullptr;
  const void*state_owner_=nullptr;ggml_capture_state_reader state_reader_=nullptr;
@@ -66,16 +67,17 @@ class GraphCapture {
  }
  void finish_group(){ggml_capture_cvec_state end{};group_.stable=state(end)&&end.revision==cvec_start_.revision&&end.direction==cvec_start_.direction&&end.applied==cvec_start_.applied&&end.range_start==cvec_start_.range_start&&end.range_end==cvec_start_.range_end;groups_.push_back(group_);}
 public:
- GraphCapture(Plan p,Hash hash,std::string model={},std::string packer={}):plan_(std::move(p)),owner_(plan_.limits,std::move(hash)){
-  need(!plan_.selections.empty(),"capture selection missing");if(plan_.observer_control)observer_=std::make_unique<ObserverCapture>(plan_,owner_);if(plan_.worker_fp)worker_=std::make_unique<WorkerCapture>(plan_,owner_);nodes_.reserve(256);meta_.reserve(plan_.limits.records);groups_.reserve(16);if(plan_.profile=="S0")state_=std::make_unique<StateCapture>(plan_,owner_);merged_.reserve(plan_.limits.records);bool have_edges=false;for(const auto&s:plan_.selections)have_edges|=s.kind=="GRAPH_EDGE";if(have_edges)edge_=std::make_unique<EdgeCapture>(plan_,owner_);if(plan_.profile=="G0")arithmetic_=std::make_unique<ArithmeticCapture>(plan_,owner_);bool have_parameters=false;for(const auto&s:plan_.selections)have_parameters|=s.kind=="PARAMETER_ROWS";if(have_parameters)parameter_=std::make_unique<ParameterCapture>(plan_,owner_,model);if(plan_.profile=="E0")expert_=std::make_shared<ExpertCapture>(plan_,owner_,std::move(model),std::move(packer));
+ GraphCapture(Plan p,Hash hash,std::string model={},std::string packer={},
+              std::shared_ptr<const OperandConfig> operands={}, std::vector<float> vector={}):plan_(std::move(p)),owner_(plan_.limits,std::move(hash)){
+  need(!plan_.selections.empty()||bool(operands),"capture selection missing");if(operands) operands_=std::make_unique<OperandCapture>(std::move(operands),owner_,std::move(vector));if(plan_.observer_control)observer_=std::make_unique<ObserverCapture>(plan_,owner_);if(plan_.worker_fp)worker_=std::make_unique<WorkerCapture>(plan_,owner_);nodes_.reserve(256);meta_.reserve(plan_.limits.records);groups_.reserve(16);if(plan_.profile=="S0")state_=std::make_unique<StateCapture>(plan_,owner_);merged_.reserve(plan_.limits.records);bool have_edges=false;for(const auto&s:plan_.selections)have_edges|=s.kind=="GRAPH_EDGE";if(have_edges)edge_=std::make_unique<EdgeCapture>(plan_,owner_);if(plan_.profile=="G0")arithmetic_=std::make_unique<ArithmeticCapture>(plan_,owner_);bool have_parameters=false;for(const auto&s:plan_.selections)have_parameters|=s.kind=="PARAMETER_ROWS";if(have_parameters)parameter_=std::make_unique<ParameterCapture>(plan_,owner_,model);if(plan_.profile=="E0")expert_=std::make_shared<ExpertCapture>(plan_,owner_,std::move(model),std::move(packer));
  }
- void context(uint32_t phase){std::lock_guard<std::mutex> lock(mutex_);if(parameter_)parameter_->context(phase);if(worker_)worker_->context(phase);if(observer_)observer_->context(phase);if(state_)state_->context(phase);if(edge_)edge_->context(phase);if(arithmetic_)arithmetic_->context(phase);need(phase==1||phase==2,"capture phase");phase_=phase;++context_;++graph_;nodes_.clear();add_=out_=a_=b_=direction_=nullptr;state_owner_=nullptr;state_reader_=nullptr;entered_=copied_=after_=false;occurrence_seen_=0;group_={};}
- void frame(uint32_t phase,uint32_t position,int32_t token){std::lock_guard<std::mutex> lock(mutex_);need(phase==phase_&&token>=0,"capture frame");position_=position;token_=uint32_t(token);graph_=(context_<<32)|(uint64_t(position_)+1);nodes_.clear();if(parameter_)parameter_->frame(phase,position_,token_);if(worker_)worker_->frame(position_,token_);if(observer_)observer_->frame(position_,token_);if(state_)state_->frame(phase,position,uint32_t(token));if(edge_)edge_->frame(phase,position,uint32_t(token));if(arithmetic_)arithmetic_->frame(phase,position,uint32_t(token));}
+ void context(uint32_t phase){std::lock_guard<std::mutex> lock(mutex_);if(operands_)operands_->context(phase);if(parameter_)parameter_->context(phase);if(worker_)worker_->context(phase);if(observer_)observer_->context(phase);if(state_)state_->context(phase);if(edge_)edge_->context(phase);if(arithmetic_)arithmetic_->context(phase);need(phase==1||phase==2,"capture phase");phase_=phase;++context_;++graph_;nodes_.clear();add_=out_=a_=b_=direction_=nullptr;state_owner_=nullptr;state_reader_=nullptr;entered_=copied_=after_=false;occurrence_seen_=0;group_={};}
+ void frame(uint32_t phase,uint32_t position,int32_t token){std::lock_guard<std::mutex> lock(mutex_);need(phase==phase_&&token>=0,"capture frame");position_=position;token_=uint32_t(token);if(operands_)operands_->frame(position_,token_);graph_=(context_<<32)|(uint64_t(position_)+1);nodes_.clear();if(parameter_)parameter_->frame(phase,position_,token_);if(worker_)worker_->frame(position_,token_);if(observer_)observer_->frame(position_,token_);if(state_)state_->frame(phase,position,uint32_t(token));if(edge_)edge_->frame(phase,position,uint32_t(token));if(arithmetic_)arithmetic_->frame(phase,position,uint32_t(token));}
  bool event(const ggml_capture_event&e)noexcept{
   try{std::lock_guard<std::mutex> lock(mutex_);auto measurement=owner_.instrument();if(observer_)observer_->event(e);if(worker_)worker_->registration(e);
    if(e.kind==GGML_CAPTURE_RESET_BEGIN){need(!reset_.request,"duplicate lifecycle reset");reset_={};reset_.id=uint32_t(lifecycle_.size()+1);reset_.arm=phase_==1?"CPU":"HYBRID";reset_.context=context_;reset_.previous=context_?context_-1:0;reset_.request=next_sequence();reset_.requested=e.values[0]==1;return false;}
    if(e.kind==GGML_CAPTURE_RESET_COMPLETE){need(reset_.request&&reset_.context==context_,"unmatched lifecycle reset");reset_.completion=next_sequence();reset_.observed=false;need(lifecycle_.size()<32,"lifecycle group cap");lifecycle_.push_back(reset_);reset_={};return false;}
-   bool want=false;if(parameter_)want|=parameter_->event(e);if(state_)want|=state_->event(e);if(edge_)want|=edge_->event(e);if(arithmetic_)want|=arithmetic_->event(e);if(plan_.profile!="R0")return want;
+   bool want=operands_&&operands_->event(e);if(parameter_)want|=parameter_->event(e);if(state_)want|=state_->event(e);if(edge_)want|=edge_->event(e);if(arithmetic_)want|=arithmetic_->event(e);if(plan_.profile!="R0")return want;
    const auto&sel=plan_.selections[0];
    if(e.kind==GGML_CAPTURE_REGISTER&&e.layer==int32_t(sel.layer)&&e.semantic){
     if(group_.O)return false;const std::string_view label(e.semantic);if(label=="model.layers.{}.post_ffn_residual"){if(add_!=e.tensor)nodes_.clear();add_=e.tensor;a_=add_->src[0];b_=add_->src[1];node(add_);node(a_);node(b_);}if(label=="l_out")out_=e.tensor;
@@ -92,11 +94,35 @@ public:
  static bool callback(const ggml_capture_event*e,void*u)noexcept{return e&&u?static_cast<GraphCapture*>(u)->event(*e):false;}
  std::vector<IndexGroup>all_groups()const{std::vector<IndexGroup> out;
   auto append=[&](const auto&rows){for(auto row:rows){row.id=uint32_t(out.size()+1);out.emplace_back(std::move(row));}};
-  if(expert_){append(expert_->groups());append(expert_->cache_groups());append(expert_->gpu_groups());}if(parameter_)append(parameter_->groups());if(edge_)append(edge_->groups());if(arithmetic_)append(arithmetic_->groups());if(state_)append(state_->groups());if(plan_.profile=="R0")append(groups_);if(worker_)append(worker_->groups());if(observer_)append(observer_->groups());
+  if(operands_)append(operands_->groups());if(expert_){append(expert_->groups());append(expert_->cache_groups());append(expert_->gpu_groups());}if(parameter_)append(parameter_->groups());if(edge_)append(edge_->groups());if(arithmetic_)append(arithmetic_->groups());if(state_)append(state_->groups());if(plan_.profile=="R0")append(groups_);if(worker_)append(worker_->groups());if(observer_)append(observer_->groups());
   for(auto g:lifecycle_){g.id=uint32_t(out.size()+1);const auto&m=metadata();const auto&r=owner_.records();for(size_t i=0;i<m.size();++i)if(m[i].source.context==g.context&&m[i].event.sequence>=g.completion)g.records.push_back(r[i].id);out.emplace_back(std::move(g));}need(out.size()<=64,"combined group cap");return out;}
+ bool operand_enabled()const{return bool(operands_);}
+ static bool projection_callback(const ggml_capture_projection_event* event,void* p) noexcept{
+  auto& self=*static_cast<GraphCapture*>(p);
+  std::lock_guard<std::mutex> guard(self.mutex_);
+  return event&&self.operands_&&self.operands_->projection(*event);
+ }
+ static const float* router_callback(void* p,int32_t layer,int32_t position,int32_t token,uint32_t occurrence,size_t* count){
+  auto& self=*static_cast<GraphCapture*>(p);
+  std::lock_guard<std::mutex> guard(self.mutex_);
+  return self.operands_?self.operands_->replacement(layer,position,token,occurrence,count):nullptr;
+ }
  bool worker_enabled()const{return plan_.worker_fp;}
- Owner&owner(){return owner_;}const std::vector<Metadata>&metadata()const{merged_.clear();auto append=[&](const auto&rows){merged_.insert(merged_.end(),rows.begin(),rows.end());};append(meta_);if(parameter_)append(parameter_->metadata());if(state_)append(state_->metadata());if(edge_)append(edge_->metadata());if(expert_)append(expert_->metadata());if(arithmetic_)append(arithmetic_->metadata());std::sort(merged_.begin(),merged_.end(),[](const auto&a,const auto&b){return a.record_id<b.record_id;});return merged_;}std::shared_ptr<ua50::DispatchObserver>dispatch_observer()const{return expert_;}const auto&expert_groups()const{need(bool(expert_),"expert adapter absent");return expert_->groups();}const auto&edge_groups()const{need(bool(edge_),"edge adapter absent");return edge_->groups();}const auto&state_groups()const{need(bool(state_),"state adapter absent");return state_->groups();}const auto&groups()const{return groups_;}
- bool unavailable()const{return unavailable_||(worker_&&worker_->failed())||(parameter_&&parameter_->failed())||(state_&&state_->unavailable())||(edge_&&edge_->unavailable())||(expert_&&expert_->failed())||(arithmetic_&&arithmetic_->unavailable());}uint64_t sequence()const{return owner_.sequence();}
+ Owner&owner(){return owner_;}const std::vector<Metadata>&metadata()const{merged_.clear();auto append=[&](const auto&rows){merged_.insert(merged_.end(),rows.begin(),rows.end());};append(meta_);if(operands_)append(operands_->metadata());if(parameter_)append(parameter_->metadata());if(state_)append(state_->metadata());if(edge_)append(edge_->metadata());if(expert_)append(expert_->metadata());if(arithmetic_)append(arithmetic_->metadata());std::sort(merged_.begin(),merged_.end(),[](const auto&a,const auto&b){return a.record_id<b.record_id;});return merged_;}std::shared_ptr<ua50::DispatchObserver>dispatch_observer()const{return operands_?operands_->expert():expert_;}const auto&expert_groups()const{need(bool(expert_),"expert adapter absent");return expert_->groups();}const auto&edge_groups()const{need(bool(edge_),"edge adapter absent");return edge_->groups();}const auto&state_groups()const{need(bool(state_),"state adapter absent");return state_->groups();}const auto&groups()const{return groups_;}
+ bool unavailable()const{return unavailable_||(operands_&&operands_->failed())||(worker_&&worker_->failed())||(parameter_&&parameter_->failed())||(state_&&state_->unavailable())||(edge_&&edge_->unavailable())||(expert_&&expert_->failed())||(arithmetic_&&arithmetic_->unavailable());}uint64_t sequence()const{return owner_.sequence();}
  size_t owned_bytes()const{return sizeof(*this)+(parameter_?parameter_->owned_bytes():0)+(worker_?worker_->owned_bytes():0)+(observer_?observer_->owned_bytes():0)+(state_?state_->owned_bytes():0)+(edge_?edge_->owned_bytes():0)+(expert_?expert_->owned_bytes():0)+(arithmetic_?arithmetic_->owned_bytes():0)+merged_.capacity()*sizeof(Metadata)+owner_.owned_bytes()+nodes_.capacity()*sizeof(Node)+meta_.capacity()*sizeof(Metadata)+groups_.capacity()*sizeof(ResidualGroup);}
 };
+struct SealedGraphCapture { std::vector<unsigned char> binary; std::string index; };
+inline SealedGraphCapture seal_graph_capture(GraphCapture& capture_,const Identity& identity,
+                                             const Hash& digest,size_t index_cap) {
+ const auto id=identity.json();
+ auto binary=capture_.owner().finish(digest(id.data(),id.size()));
+ auto measured=capture_.owner().instrument();
+ need(capture_.owner().reserve_output(mul(index_cap,2)),"bounded index copy/hash work reserve");
+ auto index=index_json(identity,identity.run+".bounded-diagnostics-v1.bin",binary,digest,
+                       capture_.owner().records(),capture_.metadata(),capture_.all_groups(),
+                       index_cap,capture_.sequence()+1);
+ return {std::move(binary),std::move(index)};
+}
+
 }

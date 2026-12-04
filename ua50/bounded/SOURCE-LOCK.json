@@ -1,691 +1,799 @@
 {
-  "base_patch_lock_sha256": "ee2b5f939e2ec7b069453ab8d8a3e4693e75258b256727264e757b5987cd3da9",
-  "engine_sha256": "50f33f1edd0fdc5909fe9e60eaa3cb7e907511fe8d9cf3d0f6fb641c252c723b",
-  "llama": "d81235049384534c167caea52b85a694f6103d14",
-  "native_manifest_sha256": "41a549e1c7df0351d173142d98ea097c30975398d8178f5140dd2ab35db7831f",
-  "packer_source_sha256": "d8f4693e29c9266bb14ed5b573d60a858dfb9eaf7523343b2020daa975b738bf",
+  "schema": "xllama-local-candidate-source-lock-v1",
+  "parent_native_sha256": "41a549e1c7df0351d173142d98ea097c30975398d8178f5140dd2ab35db7831f",
+  "parent_source_lock_sha256": "a18d4051e6572291d49b8c0a8c70f5ed7a18739cf1d024040f60e4b070b5affd",
+  "parent_candidate_manifest_sha256": "9ed4ff433435cfaf61bcea084713a911c63bdf4718594253f7e4b0dc5ab13213",
+  "engine_contract_sha256": "0e98608d66d11297e2186435293729ad722ddf0595b0e9bddb787ebf50a8197a",
+  "packer_source_sha256": "41fc7486e5064b589953e070fa6478a3b75bd2bc65bcff3f99d066290c184289",
+  "native_manifest_sha256": "56bf8d20cb657f505f5c50718859552160c3453d510b7903edb823c8eaf2cab9",
   "postimages": [
     {
-      "bytes": 6282,
       "path": "CMakeLists.txt",
+      "bytes": 6282,
       "sha256": "1fa8327399ec34ceba287c527a34863be4f226d69f4f81ecf01d6bbf7908f64a"
     },
     {
-      "bytes": 8444,
       "path": "include/xllama/bounded_arithmetic_capture.h",
+      "bytes": 8444,
       "sha256": "bedc5331ec6a489b4975c2352e2c07937e89fff5670e5f680faf83eeecec1986"
     },
     {
-      "bytes": 9293,
       "path": "include/xllama/bounded_capture.h",
+      "bytes": 9293,
       "sha256": "64497a48bc33ba43d5ede2d39048ae6fab33750cd90ad0bf0f0a8407f0f1df7d"
     },
     {
-      "bytes": 3497,
       "path": "include/xllama/bounded_catalog.h",
+      "bytes": 3497,
       "sha256": "5385cc575ec113f45439bfac47751b60c29facfd63b5ac43f114fd2f1938f48e"
     },
     {
-      "bytes": 234,
       "path": "include/xllama/bounded_contract.h",
-      "sha256": "db24ffe9a5c9e3c999d0832d8d2e0335aaf5f8e94558cd3fa9097db349fafba5"
+      "bytes": 234,
+      "sha256": "d959d9d74cbba9bbe62f0000c4bbc7fd773d081e055990c8f76d7f59c18354f1"
     },
     {
-      "bytes": 6226,
       "path": "include/xllama/bounded_edge_capture.h",
+      "bytes": 6226,
       "sha256": "57527e23a7c5cd51d64c8fb042110bb1a029e7dd50dd9d878b3457177b4886ba"
     },
     {
-      "bytes": 23861,
       "path": "include/xllama/bounded_expert_capture.h",
+      "bytes": 23861,
       "sha256": "96d85861bc4f6f8d8811f59efb4f87909a704108a7c4b19fb1a4a175163e2a38"
     },
     {
-      "bytes": 14042,
-      "path": "include/xllama/bounded_graph_capture.h",
-      "sha256": "0ce0b74b957b6b0e1416247bd39834371c802a9cb4f57db3449700337e2cc6b8"
+      "path": "include/xllama/bounded_expert_rows_probe.h",
+      "bytes": 8880,
+      "sha256": "e48e78f6ec4b12bf2e5dc99be1467700b45811abe6bb618d025e26b156036d8d"
     },
     {
-      "bytes": 7140,
+      "path": "include/xllama/bounded_graph_capture.h",
+      "bytes": 16039,
+      "sha256": "2dd303f37848931e3912cf63910f44c2f41718eab0dda69bac8d47956015dd66"
+    },
+    {
       "path": "include/xllama/bounded_index.h",
+      "bytes": 7140,
       "sha256": "13070d3c73972898cc4600768de2abe166dde057c28b030c128adc184c2ca2e8"
     },
     {
-      "bytes": 5664,
+      "path": "include/xllama/bounded_kv_read_probe.h",
+      "bytes": 7763,
+      "sha256": "b03965c22b0c51654b977f2879132069cb25577b0f46ad8e39a91e8bc4691e6b"
+    },
+    {
       "path": "include/xllama/bounded_observer_capture.h",
+      "bytes": 5664,
       "sha256": "e0a9122fb04e0f0ebf7423a32ba5a15ad3e220d462150e8c967047478f829b6b"
     },
     {
-      "bytes": 5762,
+      "path": "include/xllama/bounded_operand_capture.h",
+      "bytes": 15609,
+      "sha256": "23296fb1f14fd5f3140fa989bb719bf18125a39b7ccf03f94b760a3831b02293"
+    },
+    {
+      "path": "include/xllama/bounded_operand_cost.h",
+      "bytes": 3862,
+      "sha256": "34a1f7a13c99c21b23ed82e219ad92a4579c942aa85920d4ea9ead1bdd386f19"
+    },
+    {
+      "path": "include/xllama/bounded_operand_mailbox.h",
+      "bytes": 2799,
+      "sha256": "50e7f751e9aa3ed15404e6f642bc3a3f560f0130d0c4a5644aed674275f6f035"
+    },
+    {
+      "path": "include/xllama/bounded_operand_probe.h",
+      "bytes": 8193,
+      "sha256": "5db182b48ca423c0cbd366597defcbed16eb2aa48f9350aba4dcbd98c1b558a3"
+    },
+    {
       "path": "include/xllama/bounded_parameter_capture.h",
+      "bytes": 5762,
       "sha256": "6ff9a9685bfe6be133a50aad9757904a8879226b0c45fe772fbbc296f6fc2928"
     },
     {
-      "bytes": 10583,
       "path": "include/xllama/bounded_plan.h",
+      "bytes": 10583,
       "sha256": "ce1394103ea4840ff65ba56aca4a683621d6ad0dbc7e61ec7ede0e974e5d26d1"
     },
     {
-      "bytes": 3508,
       "path": "include/xllama/bounded_publication.h",
+      "bytes": 3508,
       "sha256": "630ba0d264b1d41354a6a409128f491c102b32945a47d43532087aef3ad3079a"
     },
     {
-      "bytes": 15884,
       "path": "include/xllama/bounded_state_capture.h",
+      "bytes": 15884,
       "sha256": "82c8329c8c05435e30b70d6615e816a84d580a64250e1df0a5db610a7c22031d"
     },
     {
-      "bytes": 12148,
       "path": "include/xllama/bounded_worker_capture.h",
+      "bytes": 12148,
       "sha256": "df431e669883e714bae53ccae952e920f7f90e2cc71a7de1268aebab597ae7c9"
     },
     {
-      "bytes": 6750,
       "path": "include/xllama/cpu_expert_session.h",
-      "sha256": "8fb04f991453c775e73c16eb0efc244c3b35ffd034b9f629e30eeca414c6fcb9"
+      "bytes": 6858,
+      "sha256": "2903596cabf5380ebff12bcfa3759001456e481a847b1b37bcfe9d4e037b85f3"
     },
     {
-      "bytes": 2555,
       "path": "include/xllama/cpu_pilot_binding.h",
+      "bytes": 2555,
       "sha256": "4ae3f4b1e31c0bd62c78b98a1d22560134e077225ae285b13a40ccfa98282a85"
     },
     {
-      "bytes": 2491,
       "path": "include/xllama/cpu_pilot_policy.h",
+      "bytes": 2491,
       "sha256": "72cd78b148c9f03205e2317ca93bc6bbb805ee4280255c9475ac73cd375458c4"
     },
     {
-      "bytes": 12610,
       "path": "include/xllama/dev_run_config.h",
+      "bytes": 12610,
       "sha256": "74be876c40e741a56b91e45b2e5ab95b8cff9ba11ecf361d17b40a7db68e1961"
     },
     {
-      "bytes": 512,
       "path": "include/xllama/expert_gpu_d3d12.h",
+      "bytes": 512,
       "sha256": "b4a06c3c76070bff028bb8da0c04adc20f3a9c6268a37862fc23a203c4e0a2be"
     },
     {
-      "bytes": 10170,
       "path": "include/xllama/first_answer_record.h",
+      "bytes": 10170,
       "sha256": "d1ea51ef686945631c4ebab6b62c51406b55c6515ce2503189903011ae99e436"
     },
     {
-      "bytes": 6711,
       "path": "include/xllama/first_answer_template.h",
+      "bytes": 6711,
       "sha256": "4a50b7bdc1b8742a10eb6664ac884d17803b1c4942d6f0f02fff9cbea1b9f414"
     },
     {
-      "bytes": 1400,
       "path": "include/xllama/generation_capabilities.h",
+      "bytes": 1400,
       "sha256": "ee5aa15692eb62fb2939fb35d75fa9a0d2a4a600ab7e32fa0dc576b4eb02d70f"
     },
     {
-      "bytes": 7165,
       "path": "include/xllama/generation_profile.h",
+      "bytes": 7165,
       "sha256": "a8b7ca4f7e49c555943c569f4e90099670cf964b851411a1df51a88e9c66a28a"
     },
     {
-      "bytes": 5487,
       "path": "include/xllama/generation_result.h",
+      "bytes": 5487,
       "sha256": "9aea092515416bf635c406278877757208d3f3c66d236da84ca24943391eb66e"
     },
     {
-      "bytes": 466,
       "path": "include/xllama/generation_runner.h",
+      "bytes": 466,
       "sha256": "b88a1b03ac99d6c9403b9aa976bb9055f1d260118f6c3a9e93ea31a975154a9b"
     },
     {
-      "bytes": 5016,
       "path": "include/xllama/generation_trace.h",
+      "bytes": 5016,
       "sha256": "184af14b2f643358fa36f7365b5f0c6dc1768f5e6bde7c6456777f87bd28f013"
     },
     {
-      "bytes": 7089,
       "path": "include/xllama/ggml_d3d12.h",
+      "bytes": 7089,
       "sha256": "26c11c17335064786ca5f97c5ad30abbedf866d95aa5402c6627fe99f27cfc26"
     },
     {
-      "bytes": 22361,
       "path": "include/xllama/gpu_cross_arm_witness.h",
+      "bytes": 22361,
       "sha256": "97df1005439b08e119236638948c85d792e96e8b27c98cd1e8953f227436ff64"
     },
     {
-      "bytes": 7565,
       "path": "include/xllama/gpu_diagnostic_plan.h",
+      "bytes": 7565,
       "sha256": "5e0d9471d52035010046a7770975c8b23984109b9734c3193d329e729dd251ba"
     },
     {
-      "bytes": 11380,
       "path": "include/xllama/gpu_diagnostic_plan_v3.h",
+      "bytes": 11380,
       "sha256": "61d1ab9ebdf3e3d3ae8549620095e9b8ecedfcebf41e7d885665db6829d65f6e"
     },
     {
-      "bytes": 18853,
       "path": "include/xllama/gpu_graph_witness.h",
+      "bytes": 18853,
       "sha256": "958a89b060f4aa6e137e662b1418b490624d78e932a5aeaedd80fe864cd9982c"
     },
     {
-      "bytes": 2617,
       "path": "include/xllama/gpu_identity.h",
+      "bytes": 2617,
       "sha256": "47191d643fa35b9323123f812a6f76ff110b3c15acd8ec069364bbfdc3f447fc"
     },
     {
-      "bytes": 7818,
       "path": "include/xllama/gpu_layer_witness.h",
+      "bytes": 7818,
       "sha256": "f1d5bdd42d309200235021084ffe7e8b9a431603ac6c2cb836bef8d163b443a7"
     },
     {
-      "bytes": 9285,
       "path": "include/xllama/gpu_numeric_proof.h",
+      "bytes": 9285,
       "sha256": "482e0c34618e36219fdca78d25370761091693542d3078347de8bba39db2030e"
     },
     {
-      "bytes": 447,
       "path": "include/xllama/gpu_optional_observer.h",
+      "bytes": 447,
       "sha256": "ddc6be1c176de43771ece31283993cddbaedbed5b1da3ad39ce33c6bd33d6491"
     },
     {
-      "bytes": 586,
       "path": "include/xllama/gpu_proof_build_pins.h",
+      "bytes": 586,
       "sha256": "78d0def57a6a32b4afe20cc066c37da433baf080c44bf31744e8b4fe84130f45"
     },
     {
-      "bytes": 15198,
       "path": "include/xllama/gpu_proof_controller.h",
-      "sha256": "47beee3398fafc2e4c03fd430213b3dfd77c768dac4876b3a5fb4557f427cf34"
+      "bytes": 15508,
+      "sha256": "c89054365ed65149a25329e3d0b4448f3d46eb248b1d1f47530381cbebafd7c2"
     },
     {
-      "bytes": 7392,
       "path": "include/xllama/gpu_proof_trace.h",
+      "bytes": 7392,
       "sha256": "96caa6b3f2492b81aa8fee8141d0c6fee9a5b680404da779c322cdffd412c0c9"
     },
     {
-      "bytes": 8868,
       "path": "include/xllama/gpu_run_config.h",
-      "sha256": "b2a02ec726bff6c50c1607ef7002b244905a503b1383e6e1bc8b9a72d5047adc"
+      "bytes": 10396,
+      "sha256": "0722752c57e7ff3dc349b5e2e2e1e458ada8b11e95bbbd441c5a6b4a6d5101bf"
     },
     {
-      "bytes": 6563,
       "path": "include/xllama/gpu_selected_vector_witness.h",
+      "bytes": 6563,
       "sha256": "51487bf0910f02760261015f267e939c419bca199f1d8af401e6306220802d63"
     },
     {
-      "bytes": 10864,
       "path": "include/xllama/gpu_sweep_witness.h",
+      "bytes": 10864,
       "sha256": "06faff6b4fe42f66e683a16bee6006aad89ff1196f8f6fda3ac6e811c88893c8"
     },
     {
-      "bytes": 6187,
       "path": "include/xllama/gpu_vector_witness.h",
+      "bytes": 6187,
       "sha256": "518b2df255c5d30876ab0691e7d6eb11cd6e6557b44bce911ea4cf58adace0e6"
     },
     {
-      "bytes": 6072,
       "path": "include/xllama/ingress_reason_v2.h",
+      "bytes": 6072,
       "sha256": "025bb86382206eb21b3b8dd24ae669c9cee1d50d3a3393728e33cdba349e04e6"
     },
     {
-      "bytes": 19437,
       "path": "include/xllama/ingress_v2.h",
+      "bytes": 19437,
       "sha256": "8d64b13803cfcb319387aa5a5b0e529bc50739eaf0f6ab8572ec9ff97f78409e"
     },
     {
-      "bytes": 11310,
+      "path": "include/xllama/local_operand_plan.h",
+      "bytes": 6540,
+      "sha256": "1a9b363160e89123f4cabe583bfaa52adeeffa61da0d74049899dd106e99c53a"
+    },
+    {
       "path": "include/xllama/qualification_mailbox.h",
+      "bytes": 11310,
       "sha256": "96d58f67f42ce7c5c8aab2cc314c369bb5740e4e2f977cb1565bc8533470f082"
     },
     {
-      "bytes": 3871,
       "path": "include/xllama/qualification_profiles.h",
-      "sha256": "8bcf634862fb77bbcc17b1c2b1e4bda77a93ae86f9858f55cf302a31a78d6e74"
+      "bytes": 4294,
+      "sha256": "7ac30b6321f737ac7fb5f61b26d1eef6b1899bbd3523626a443eb1b298a7c771"
     },
     {
-      "bytes": 3409,
       "path": "include/xllama/qualification_receipts.h",
+      "bytes": 3409,
       "sha256": "705a2cde1dcf2d631721c1b94be5572095fe65bed1110abbc225bd5c5d260861"
     },
     {
-      "bytes": 6284,
       "path": "include/xllama/qualification_release.h",
+      "bytes": 6284,
       "sha256": "5941517722177fe3e14da4f992bcca615b47e7e3abcf93851556531b8c12aeba"
     },
     {
-      "bytes": 12549,
       "path": "include/xllama/qualification_release_window.h",
+      "bytes": 12549,
       "sha256": "4bf259c0ff9a42f346cac8a358cb489827733f80eeaf367c4a28117dde5d8a07"
     },
     {
-      "bytes": 10781,
       "path": "include/xllama/session.h",
+      "bytes": 10781,
       "sha256": "88f4930c94e231f67f8fb770cc12c3a19d335b3d1168a27480b045d7f9b7e9d5"
     },
     {
-      "bytes": 5937,
       "path": "include/xllama/session_hub.h",
+      "bytes": 5937,
       "sha256": "ffe039cb043dfb266d582b61cac55a8cbcccdc22deb41d7b6c200fe11d8e4f14"
     },
     {
-      "bytes": 2647,
       "path": "include/xllama/session_spec.h",
+      "bytes": 2647,
       "sha256": "a607bdd7929cb08bc781743849a55f2b8fe59fab76e6708a5d3db6984c9aa6d7"
     },
     {
-      "bytes": 82544,
       "path": "llama.cpp/common/common.cpp",
+      "bytes": 82544,
       "sha256": "9c29e758749c99bb87f9c42820dd447ec55bd25e92379dd2a09e89eceee88ff2"
     },
     {
-      "bytes": 52126,
       "path": "llama.cpp/common/fit.cpp",
+      "bytes": 52126,
       "sha256": "4286d5922a3ffc2370feb21a928d6739ebcb3f2c51ce7008cd2d3b3daa9d95ab"
     },
     {
-      "bytes": 25939,
+      "path": "llama.cpp/ggml/include/ggml-alloc.h",
+      "bytes": 3689,
+      "sha256": "d114067f9099c4a0e2bbc0625c676d4894d9cf0ea27168ee072c7de0e71bb51d"
+    },
+    {
       "path": "llama.cpp/ggml/include/ggml-backend.h",
+      "bytes": 25939,
       "sha256": "ce900772b4de3fa4b18e8b4ccd0cfda32d5aa08baafec436de1a834fb7c5f858"
     },
     {
-      "bytes": 2463,
       "path": "llama.cpp/ggml/include/ggml-capture.h",
-      "sha256": "683995b3d5dc473e1a73f124f02657b5c47630353c2b226046136a9f23486ed1"
+      "bytes": 2952,
+      "sha256": "7e37c392b00b4d74f4a19820c36463a3e9847ccf05a39c9f846a3959605ecf23"
     },
     {
-      "bytes": 8100,
       "path": "llama.cpp/ggml/include/ggml-cpu.h",
-      "sha256": "510542f47e7c969fb1dd476d9721477143c066631f5ce2cfe1cb2faa1351a096"
+      "bytes": 8359,
+      "sha256": "8edb2257946b636a97468e01baedf3200d140415b5a21d4d1d58fd37431b54d4"
     },
     {
-      "bytes": 27327,
       "path": "llama.cpp/ggml/src/CMakeLists.txt",
+      "bytes": 27327,
       "sha256": "03e10b01aec941d0a8034686b62f8d84158b32e2d35425cd6f46effe75be4ca6"
     },
     {
-      "bytes": 45506,
       "path": "llama.cpp/ggml/src/ggml-alloc.c",
+      "bytes": 45506,
       "sha256": "0e29dbd6996055c4b5794b4bcda6e6ae69a5a6ff6dfc27a6964d2e3960b74399"
     },
     {
-      "bytes": 1563,
       "path": "llama.cpp/ggml/src/ggml-backend-dl.cpp",
+      "bytes": 1563,
       "sha256": "5e42eccc732317bc66b68c65d08a6cc0c610a2846507502a41e90309a86bb545"
     },
     {
-      "bytes": 108652,
       "path": "llama.cpp/ggml/src/ggml-backend.cpp",
+      "bytes": 108652,
       "sha256": "43c6bf6711251802e851c21376828e286ac01d04968575f2fe99fc8bfe5f1d65"
     },
     {
-      "bytes": 32985,
+      "path": "llama.cpp/ggml/src/ggml-common.h",
+      "bytes": 135161,
+      "sha256": "0061131b615c5721fc88a78feeb22c1f8c450f1c2646a317d80796a653bf595c"
+    },
+    {
       "path": "llama.cpp/ggml/src/ggml-cpu/CMakeLists.txt",
+      "bytes": 32985,
       "sha256": "528ef8f8b09a1c51fb4fab9fbb3c374e4ad655bc2b79deb80525bb92100f0fc8"
     },
     {
-      "bytes": 13861,
+      "path": "llama.cpp/ggml/src/ggml-cpu/arch/x86/quants.c",
+      "bytes": 197407,
+      "sha256": "3c489fdc77e3ab484a5f188bff9c60c0e9483c951ed65c1a562a04c249d5628e"
+    },
+    {
       "path": "llama.cpp/ggml/src/ggml-cpu/ggml-cpu-impl.h",
-      "sha256": "b13ae319d8ed141dd3fe22969bb349dddf7a1a948ffbeb4a80221181f505e24e"
+      "bytes": 13956,
+      "sha256": "3264cdffaf4b68cfb3accb0f807d77b357ef63e67fc8216e29b8dde138009f0d"
     },
     {
-      "bytes": 142764,
       "path": "llama.cpp/ggml/src/ggml-cpu/ggml-cpu.c",
-      "sha256": "1f5cbae8ea618c335222765068fa494eb811008191cef75c3a4bcf70eb2b9791"
+      "bytes": 143556,
+      "sha256": "677e2d0e40375f1c3db1d483362a853bc846d085d46e198b845bfc06720c600e"
     },
     {
-      "bytes": 26254,
       "path": "llama.cpp/ggml/src/ggml-cpu/ggml-cpu.cpp",
-      "sha256": "e5d8e41157ba232d318bba8a05c27c1618a007acf225b5fc22947de9e9359b42"
+      "bytes": 27067,
+      "sha256": "fd154738d6d2c81a6b6db8e3ea7591a91bd55991da02e89bda89d9bbc08c920b"
     },
     {
-      "bytes": 90057,
+      "path": "llama.cpp/ggml/src/ggml-cpu/quants.c",
+      "bytes": 45124,
+      "sha256": "a61f1011e49d05b5f99d352b158d5b8e36cf008294bb0db309f72bdd7f1d4e35"
+    },
+    {
+      "path": "llama.cpp/ggml/src/ggml-quants.c",
+      "bytes": 226847,
+      "sha256": "5574a2dccf7c07e75b143733e04a5412d3d8c819e7945f5217a7b83a2b2ff8ab"
+    },
+    {
       "path": "llama.cpp/include/llama.h",
-      "sha256": "b93569ebbf4fc46f6d10695311b965f885f3547e4c1888b9ba2d2f11da0f5383"
+      "bytes": 90386,
+      "sha256": "403bd915e3bd7910e0d8308954ebf3a0c8c9310a2f1b0a4c2843e2b11dfda924"
     },
     {
-      "bytes": 19850,
+      "path": "llama.cpp/include/xllama-router-probe.h",
+      "bytes": 3525,
+      "sha256": "b2823a55e4e4719b59857926800f79acfbf19957ed55aa3b2c6441e73b076adf"
+    },
+    {
       "path": "llama.cpp/src/llama-adapter.cpp",
+      "bytes": 19850,
       "sha256": "c5f0d7edf9288a0cdbfd183c192ad1b90a592839e2c6e58172ad61df9e2996c2"
     },
     {
-      "bytes": 2459,
       "path": "llama.cpp/src/llama-adapter.h",
+      "bytes": 2459,
       "sha256": "f74c0c7e8a463f90bd91bb3c958bdf00e711a9977acf4fb015dcd6356c7bc0e1"
     },
     {
-      "bytes": 162444,
       "path": "llama.cpp/src/llama-context.cpp",
-      "sha256": "8f6dcf279c147e3e438e5ceaa11382d82897c55170143ce7564e01dd8723bd1c"
+      "bytes": 162812,
+      "sha256": "76e5b32aadf919de9b96c984521a8a069c981c914c8adadbb23f3618b85c0c77"
     },
     {
-      "bytes": 2292,
       "path": "llama.cpp/src/llama-cparams.h",
-      "sha256": "04157cef0a7aa7765c0f1ea80148f3de24ef0ec990aa0f6877252b7253b97d3a"
+      "bytes": 2439,
+      "sha256": "e62d36fd2f521dd2dde7d76e810e5310928ac19ef4be8e87afe3f8d5689bf53d"
     },
     {
-      "bytes": 144375,
       "path": "llama.cpp/src/llama-graph.cpp",
-      "sha256": "6ff6d1a4dcf4c23209e42086f702ec0c391904eead2c6c453f75d8b959c635c5"
+      "bytes": 146455,
+      "sha256": "0d075972f114d638a0d8a63432ae5ddbcebe641675d56286ef8dedf626faa630"
     },
     {
-      "bytes": 30820,
+      "path": "llama.cpp/src/llama-graph.h",
+      "bytes": 49652,
+      "sha256": "1e369551525b4256ba873cfc7033e2569e69760789be5b7c43d79c0a839346bf"
+    },
+    {
       "path": "llama.cpp/src/llama-mmap.cpp",
+      "bytes": 30820,
       "sha256": "c31b69a511c1a68df45edd8e6d825f1c6deaf07949be624826143778852c4586"
     },
     {
-      "bytes": 79576,
       "path": "llama.cpp/src/llama-model-loader.cpp",
+      "bytes": 79576,
       "sha256": "7233f27b3c3542e94f3182ba28eac5c3c847785eab105756df2ea8831d66c6b9"
     },
     {
-      "bytes": 9728,
       "path": "llama.cpp/src/llama-model-loader.h",
+      "bytes": 9728,
       "sha256": "3623647877af946fef50ef85445ba9ab6c95228a709901c0e62f5498bdfa4c4f"
     },
     {
-      "bytes": 164650,
       "path": "llama.cpp/src/llama-model.cpp",
+      "bytes": 164650,
       "sha256": "560b10cd337bd4ae72d80594288e07c74e59191e6add10b4ebe7140da49148fc"
     },
     {
-      "bytes": 34043,
       "path": "llama.cpp/src/llama-model.h",
+      "bytes": 34043,
       "sha256": "7d4fdabd9378746ce4622ef1e1681998967c8e5b5cfde778f307c8896053aab3"
     },
     {
-      "bytes": 29721,
       "path": "llama.cpp/src/llama.cpp",
+      "bytes": 29721,
       "sha256": "23345076cd3e1a46cea277c575a4be9339e558b4eb03a409c706336711d2735a"
     },
     {
-      "bytes": 15706,
       "path": "llama.cpp/src/models/lfm2.cpp",
+      "bytes": 15706,
       "sha256": "68d5c78164a762238194302011b0ad19287e5d5da614d1a0a41bfb89665fa14d"
     },
     {
-      "bytes": 10693,
       "path": "llama.cpp/src/ua50/cache_trace.h",
+      "bytes": 10693,
       "sha256": "28125bb8069fcb92196078f06461b5ad3df3a04cb526f4198aeb0dac39693302"
     },
     {
-      "bytes": 1741,
       "path": "llama.cpp/src/ua50/cross_arm_observer.h",
+      "bytes": 1741,
       "sha256": "834b3303aa625dd2644c24802b0ffbcca927860bc5040a65ee2496d0e02dc629"
     },
     {
-      "bytes": 1606,
       "path": "llama.cpp/src/ua50/dispatch_observer.h",
+      "bytes": 1606,
       "sha256": "d59c9d3a5be188f9559f7a5e8d3e8fa675b3b404049fe7559f19c633ab581316"
     },
     {
-      "bytes": 11741,
       "path": "llama.cpp/src/ua50/expert_cache.h",
+      "bytes": 11741,
       "sha256": "182675028fa46e37d740ce79870e4cd5a9915f3190d3e047d00c0313bf5f2546"
     },
     {
-      "bytes": 2052,
       "path": "llama.cpp/src/ua50/expert_diagnostics.h",
+      "bytes": 2052,
       "sha256": "c98977a794d4ee1b58f436093063bad825b41a8b67d4777e2ba7c574eb68aba8"
     },
     {
-      "bytes": 8643,
       "path": "llama.cpp/src/ua50/expert_gpu.h",
+      "bytes": 8643,
       "sha256": "b4da61c11b8ce71506a0024e549688cf735aeef3cb120bd120220f8e4c18b810"
     },
     {
-      "bytes": 1825,
       "path": "llama.cpp/src/ua50/ggml-ua50.h",
+      "bytes": 1825,
       "sha256": "6267ae056cbadcdd017ff739b882fc03d60072c781d51f654970a69114bed316"
     },
     {
-      "bytes": 19099,
       "path": "llama.cpp/src/ua50/native_provider.cpp",
+      "bytes": 19099,
       "sha256": "1507ba4d2bc5fef4bf7c14e2dff133d81dabdec5cc5abbc03c18710f40f9bca8"
     },
     {
-      "bytes": 6185,
       "path": "llama.cpp/src/ua50/native_provider.h",
+      "bytes": 6185,
       "sha256": "c6db9ffd35843dcb64133c13294a46561b14aba6104b9f1c354bde978eceb3ea"
     },
     {
-      "bytes": 1531,
       "path": "llama.cpp/src/ua50/owned_expert_load.h",
+      "bytes": 1531,
       "sha256": "669e841c03ab1c31386fcc5fb13b2a8de89141da0362c553f7bd657898e6150d"
     },
     {
-      "bytes": 1103,
       "path": "scripts/apply-uwp-patches.sh",
+      "bytes": 1103,
       "sha256": "8d16c43a8705be00bf218d50370c327561cd6f3f0bec486b91d735e3c9104a10"
     },
     {
-      "bytes": 2825,
       "path": "scripts/check-uwp-sources.sh",
+      "bytes": 2825,
       "sha256": "01936e630eae70a958f7fe355d78172993d933355ce98b0bc71a022f1bae81de"
     },
     {
-      "bytes": 4838,
       "path": "scripts/compile-gpugemv-shader.sh",
+      "bytes": 4838,
       "sha256": "cca70f6577f1e5546e597cf3c8c8cab1b2088273559dffcb9ec1d6076897272c"
     },
     {
-      "bytes": 52733,
       "path": "shaders/generated/ggml_d3d12_mmv_q4_k_t64_dxil.h",
+      "bytes": 52733,
       "sha256": "fecdb4b4a0996e47a2c9c00fe2c51e04880e15108fb56a8956dc6ecd1259c791"
     },
     {
-      "bytes": 59130,
       "path": "shaders/generated/ggml_d3d12_mmv_q4_k_trace64_dxil.h",
+      "bytes": 59130,
       "sha256": "7901fc68290c51f6ae9b922fc0119f416d3f3761557cbca220fcb54d468f3ce5"
     },
     {
-      "bytes": 59373,
       "path": "shaders/generated/ggml_d3d12_mmv_q6_k_t64_dxil.h",
+      "bytes": 59373,
       "sha256": "35e6a921c1e21c8b0cbcb6ae47e8682287f37187de321eaea332cec66fbe22fd"
     },
     {
-      "bytes": 65720,
       "path": "shaders/generated/ggml_d3d12_mmv_q6_k_trace64_dxil.h",
+      "bytes": 65720,
       "sha256": "c9d226cde71ae6591b378a620f25da35b26b3f086b21037b4827948a4817e61e"
     },
     {
-      "bytes": 4522,
       "path": "shaders/ggml_d3d12_common.hlsli",
+      "bytes": 4522,
       "sha256": "54cdef75e4aa304c95c3259c5c994e78287d67332404832f3f5e9ee6949c7235"
     },
     {
-      "bytes": 13097,
       "path": "src/bridge/chat_prompt.cpp",
+      "bytes": 13097,
       "sha256": "bc70ba4579da92ecfcf12934595320c01fe60057e0d82c3b5e53ab3e3689e096"
     },
     {
-      "bytes": 7775,
       "path": "src/bridge/cpu_expert_app_session.inc",
+      "bytes": 7775,
       "sha256": "e5d53c08725a4ec1625038312cb2d0b6bd0810469147104bc445b23f334cbefe"
     },
     {
-      "bytes": 21987,
       "path": "src/bridge/cpu_expert_session.cpp",
-      "sha256": "3299daa8cf9e9150059df6ebcf177291e6bd2c274de62f351acaa8fdd739f744"
+      "bytes": 22807,
+      "sha256": "2bc4b9d0529abfc8e9d5fc98d24feaff03ea58f641c3368c8f3a08220e8c5487"
     },
     {
-      "bytes": 6068,
       "path": "src/bridge/d3d12_compute.cpp",
+      "bytes": 6068,
       "sha256": "60a98a7d8222f902a24e1707e5bd1eac28e4b4bdd2c0003efc8a5016040f2078"
     },
     {
-      "bytes": 2675,
       "path": "src/bridge/d3d12_compute.h",
+      "bytes": 2675,
       "sha256": "ef5e602ff278696db1c4cf1719ef7f4f1b6a2e835e16b61f11b920a28083d4cb"
     },
     {
-      "bytes": 19606,
       "path": "src/bridge/expert_gpu_d3d12.inc",
+      "bytes": 19606,
       "sha256": "fae7c61b4cadec52df288148327b0a5b38ec40bc6527c2c78eefa4c6f734465c"
     },
     {
-      "bytes": 61033,
       "path": "src/bridge/ggml_d3d12.cpp",
+      "bytes": 61033,
       "sha256": "5abab217fb1f4f77c63209a171c2ba87af8f11bcc4b95c59a3a83d8a55830ba1"
     },
     {
-      "bytes": 5359,
       "path": "src/bridge/gpu_identity_d3d12.inc",
+      "bytes": 5359,
       "sha256": "4c53907ca54ae611860af72128956ead24fb8f6b5a9bfd2188f027e3884b6bad"
     },
     {
-      "bytes": 4858,
       "path": "src/bridge/held_file_sha256_win.cpp",
+      "bytes": 4858,
       "sha256": "d46d89a96b0b700159e494eefb13fbb272036cea2e15855632a1a9358d297f00"
     },
     {
-      "bytes": 64030,
       "path": "src/bridge/session.cpp",
+      "bytes": 64030,
       "sha256": "31da412f7c13fca79585c1a05e585991cf03db0b76af68f86f87e05f8f18ea56"
     },
     {
-      "bytes": 2392,
       "path": "src/bridge/session_factory.inc",
+      "bytes": 2392,
       "sha256": "580971e21f7fda10c1f3ad0279b6026a9eaba227ffd678eaf2659f2b1200d5e9"
     },
     {
-      "bytes": 6053,
       "path": "src/platform/ua50/dev_run_io.h",
+      "bytes": 6053,
       "sha256": "44dc3a58d59a86a312770638a56ba0a5508244131923f37965ed65159ab0e948"
     },
     {
-      "bytes": 4963,
       "path": "src/platform/ua50/staged_reader_core.h",
+      "bytes": 4963,
       "sha256": "c50f4128d08520a1b67ecc440d2fe6cfba9b806c9c8ec118478edf416f954f87"
     },
     {
-      "bytes": 10274,
       "path": "src/platform/ua50/windows_held_reader.cpp",
+      "bytes": 10274,
       "sha256": "94a1cd8a368f5f7a65ce5fe774d6ab1351bb7eba746480bde7fe4f55324ec410"
     },
     {
-      "bytes": 2259,
       "path": "src/platform/ua50/windows_held_reader.h",
+      "bytes": 2259,
       "sha256": "1e42fc3a6bdb075b02935ba83b76500fc5f87d9723d3749aa9f79de6d3e739d4"
     },
     {
-      "bytes": 23567,
       "path": "uwp/App.cpp",
+      "bytes": 23567,
       "sha256": "02a8be02d639a015a71c409b278da687514b1463db1e954051060573560b35a6"
     },
     {
-      "bytes": 206092,
       "path": "uwp/MainPage.cpp",
+      "bytes": 206092,
       "sha256": "ce4d018dc12fea1849230e393c7041a7d896bac6d33e374ca00278765cf649be"
     },
     {
-      "bytes": 16980,
       "path": "uwp/MainPage.h",
+      "bytes": 16980,
       "sha256": "1544fa83a976086b086b905b4287c407dd1345a9d9868fb6ca6bf6bfefb562c7"
     },
     {
-      "bytes": 100514,
       "path": "uwp/api-server.cpp",
+      "bytes": 100514,
       "sha256": "0ca48a6dc2399ed56f01a1262e838e925274fe7d48799a48c27d78b7a75a286d"
     },
     {
-      "bytes": 2009,
       "path": "uwp/api-server.h",
+      "bytes": 2009,
       "sha256": "a14a787445c3f5ba67dabc8db30caaf82cb0a8fb38e2f13fc658e126eebbccb0"
     },
     {
-      "bytes": 2016,
       "path": "uwp/bounded-capture-output.h",
+      "bytes": 2016,
       "sha256": "94b1583a6f3c64a7ec9bcb5a1baec5f56ab48a6ee03640fe42f0d185ff175f93"
     },
     {
-      "bytes": 35404,
       "path": "uwp/cpu-expert-pilot.cpp",
+      "bytes": 35404,
       "sha256": "1c32b650547de74dfcc4d0b5daace1cf2f240fae1b8c28f4985e4c06d1bc2fd7"
     },
     {
-      "bytes": 17843,
       "path": "uwp/dev-run-input.h",
+      "bytes": 17843,
       "sha256": "94f07724ac990e18b5cb8f0ceef57756922596b01d6b06d3340ffcaf38526e71"
     },
     {
-      "bytes": 24535,
       "path": "uwp/generation-runner.inc",
+      "bytes": 24535,
       "sha256": "8f4b554fadb229eeb1d09e33cc76092f7704f712be6d51361d203757a89cc71f"
     },
     {
-      "bytes": 10498,
       "path": "uwp/ggml-uwp.vcxproj",
+      "bytes": 10498,
       "sha256": "c923feeb2d75cb9ce092582f9bd3df6e3d6b76948d8b82c1ca4e48745c991910"
     },
     {
-      "bytes": 3355,
       "path": "uwp/gpu-identity-input.h",
+      "bytes": 3355,
       "sha256": "d437a603d1d4012ef45b3fe05ac56334f69507eb25f3b75b49b8672bd1387c34"
     },
     {
-      "bytes": 11704,
       "path": "uwp/gpu-identity-pilot.inc",
+      "bytes": 11704,
       "sha256": "8edc0b5ca2700af40ced7ae5b4563b38390999bdbbc2bd92f5d7d3d817fa9aeb"
     },
     {
-      "bytes": 3380,
       "path": "uwp/gpu-proof-input.h",
-      "sha256": "5986eced345e32dcf9ba8097ecf270bb2615ad075c5e95a9db5375598b1a7bb6"
+      "bytes": 3791,
+      "sha256": "89fc18f4ea5637c45e6019c6a4da378198b98d9052bd7be9d27bca2205c00b27"
     },
     {
-      "bytes": 35207,
       "path": "uwp/gpu-proof-pilot.inc",
-      "sha256": "5ea6ad9c3894aa6fd5973625516469919ee009beea6fb757cd2268e117bcf89c"
+      "bytes": 35137,
+      "sha256": "e87caf8fb5340feaeaafc0b3277902e175f0cb3acf857f4821b4bfd053d89493"
     },
     {
-      "bytes": 6006,
       "path": "uwp/inference-bridge.h",
+      "bytes": 6006,
       "sha256": "4c8140688b40fddde73a04989589073252c36592024b20726b858d6c183d3b96"
     },
     {
-      "bytes": 1386,
       "path": "uwp/ingress-route-budget.h",
+      "bytes": 1386,
       "sha256": "6d4ff0ba7fb52411666bac126b309725b1050ab8ac30aa2a044fd6a579385c03"
     },
     {
-      "bytes": 10658,
       "path": "uwp/ingress-v2-scanner.h",
+      "bytes": 10658,
       "sha256": "6b7852d303daf25b4132c5b947265f8b0f321efe0d32bfb59b7927bfd3e790a4"
     },
     {
-      "bytes": 7312,
       "path": "uwp/llama-common-uwp.vcxproj",
+      "bytes": 7312,
       "sha256": "96a71bb48d2c098df0d26f45ca21e462ab13a32aafdb5f87d2de9b3f088e1f74"
     },
     {
-      "bytes": 435,
       "path": "uwp/packages.config",
+      "bytes": 435,
       "sha256": "ca6ab5b987d67ee565150d5e8d67d886985be1c67de7ea16625c218325156ba0"
     },
     {
-      "bytes": 6970,
       "path": "uwp/protected-ui-v2-scan.h",
+      "bytes": 6970,
       "sha256": "0b934d6844db76d1a59c106ead6168304489a6173f218283230d76a1a9c06240"
     },
     {
-      "bytes": 366,
       "path": "uwp/protected-ui-v2.h",
+      "bytes": 366,
       "sha256": "0efca113be78bf6a62a2d2cd7a21173170468f84a8e323138922b2cae672db93"
     },
     {
-      "bytes": 23943,
       "path": "uwp/qualification-shell.h",
+      "bytes": 23943,
       "sha256": "86aca9da62c6ee93fe7deafb1b799a0ff733f4b4468cf98a9a91e1e77b525284"
     },
     {
-      "bytes": 1587,
       "path": "uwp/xllama.sln",
+      "bytes": 1587,
       "sha256": "37cedfbb825aadc9590e0f0e197403e429c72d8f0bf831e91411a9e6beb1a593"
     },
     {
-      "bytes": 23771,
       "path": "uwp/xllama.vcxproj",
+      "bytes": 23771,
       "sha256": "8b7d5c42502e5594332c65907da783d43cc1a4694e6c36717724871a003550da"
     }
   ],
-  "schema": "xllama-bounded-windows-source-v1",
-  "xllama": "4db51522c850e62d0bb24234dfeb48e55f4017d7"
+  "known_changed": [
+    "include/xllama/bounded_contract.h",
+    "include/xllama/bounded_graph_capture.h",
+    "include/xllama/cpu_expert_session.h",
+    "include/xllama/gpu_proof_controller.h",
+    "include/xllama/gpu_run_config.h",
+    "include/xllama/qualification_profiles.h",
+    "llama.cpp/ggml/include/ggml-capture.h",
+    "llama.cpp/ggml/include/ggml-cpu.h",
+    "llama.cpp/ggml/src/ggml-cpu/ggml-cpu-impl.h",
+    "llama.cpp/ggml/src/ggml-cpu/ggml-cpu.c",
+    "llama.cpp/ggml/src/ggml-cpu/ggml-cpu.cpp",
+    "llama.cpp/include/llama.h",
+    "llama.cpp/src/llama-context.cpp",
+    "llama.cpp/src/llama-cparams.h",
+    "llama.cpp/src/llama-graph.cpp",
+    "src/bridge/cpu_expert_session.cpp",
+    "uwp/gpu-proof-input.h",
+    "uwp/gpu-proof-pilot.inc"
+  ],
+  "added_to_overlay": [
+    "include/xllama/bounded_expert_rows_probe.h",
+    "include/xllama/bounded_kv_read_probe.h",
+    "include/xllama/bounded_operand_capture.h",
+    "include/xllama/bounded_operand_cost.h",
+    "include/xllama/bounded_operand_mailbox.h",
+    "include/xllama/bounded_operand_probe.h",
+    "include/xllama/local_operand_plan.h",
+    "llama.cpp/ggml/include/ggml-alloc.h",
+    "llama.cpp/ggml/src/ggml-common.h",
+    "llama.cpp/ggml/src/ggml-cpu/arch/x86/quants.c",
+    "llama.cpp/ggml/src/ggml-cpu/quants.c",
+    "llama.cpp/ggml/src/ggml-quants.c",
+    "llama.cpp/include/xllama-router-probe.h",
+    "llama.cpp/src/llama-graph.h"
+  ],
+  "windows_tested": false,
+  "no_artifact_association": true
 }

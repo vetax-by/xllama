@@ -25,9 +25,13 @@ extern "C" {
         bool use_ref;
         ggml_capture_worker_callback worker_observer;
         void * worker_observer_data;
+    ggml_capture_projection_callback projection_observer;
+    void * projection_observer_data;
     };
 
     // Must be configured before computation; callback/data remain borrowed.
+    GGML_BACKEND_API void ggml_backend_cpu_set_projection_observer(ggml_backend_t backend,
+                ggml_capture_projection_callback callback, void * data);
     GGML_BACKEND_API void ggml_backend_cpu_set_worker_observer(ggml_backend_t backend,
             ggml_capture_worker_callback callback, void * data);
 

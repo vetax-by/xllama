@@ -43,6 +43,8 @@ struct CpuExpertOptIn {
  std::function<void(uint32_t,const ua50::Tensor&,const char*)> hybrid_catalog;
  std::shared_ptr<void> capture_callback_owner;
  ggml_capture_worker_callback worker_observer=nullptr;void*worker_observer_data=nullptr;
+ ggml_capture_projection_callback projection_observer = nullptr;
+ void* projection_observer_data = nullptr;
  std::shared_ptr<void> eval_callback_owner; // retains an opt-in scheduler callback through context teardown
 };
 class CpuExpertSession final:public std::enable_shared_from_this<CpuExpertSession> {

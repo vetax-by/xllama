@@ -1,5 +1,5 @@
 #pragma once
 namespace xllama::capture {
 // Association with frozen source inventory; not runtime executable measurement.
-inline constexpr char packer_source_sha[]="d8f4693e29c9266bb14ed5b573d60a858dfb9eaf7523343b2020daa975b738bf";
+inline constexpr char packer_source_sha[]="41fc7486e5064b589953e070fa6478a3b75bd2bc65bcff3f99d066290c184289";
 }

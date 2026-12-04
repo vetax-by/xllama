@@ -61,6 +61,12 @@ class Controller {
   if(base.slots!=2||base.cache_ceiling!=(16u<<20)||base.context.n_ctx!=512||base.context.n_batch!=1||base.context.n_ubatch!=1||base.context.n_threads!=1||base.context.n_threads_batch!=1||base.model.n_gpu_layers!=0||base.model.main_gpu!=-1||base.context.op_offload||base.context.offload_kqv)throw std::invalid_argument("proof fixed requested envelope; no clamp");
   auto opt=base;
   if(bounded_){bounded_->context(gpu?2:1);opt.dispatch_observer=bounded_->dispatch_observer();opt.context.cb_capture=&capture::GraphCapture::callback;opt.context.cb_capture_user_data=bounded_.get();opt.capture_callback_owner=bounded_;if(bounded_->worker_enabled()){opt.worker_observer=&capture::GraphCapture::worker_callback;opt.worker_observer_data=bounded_.get();}}
+  if(bounded_&&bounded_->operand_enabled()){
+   opt.projection_observer=&capture::GraphCapture::projection_callback;
+   opt.projection_observer_data=bounded_.get();
+   opt.context.diagnostic_router_operand=&capture::GraphCapture::router_callback;
+   opt.context.diagnostic_router_user_data=bounded_.get();
+  }
   opt.hybrid_gpu=std::move(gpu);opt.numerical_proof_owned_bytes=Proof::required_owned_bytes();
   opt.slots=2;opt.cache_ceiling=16u<<20;opt.plan_profile=CpuExpertOptIn::PlanProfile::FinishedAnswer512;
   // Trace and controller allocations are additional to the already separate proof4MiB reserve.

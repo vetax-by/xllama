@@ -30,6 +30,8 @@ struct ggml_compute_params {
     bool use_ref;
     ggml_capture_worker_callback worker_observer;
     void * worker_observer_data;
+    ggml_capture_projection_callback projection_observer;
+    void * projection_observer_data;
 };
 
 

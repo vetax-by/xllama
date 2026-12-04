@@ -1,4 +1,26 @@
 #include "llama-graph.h"
+#include "xllama-router-probe.h"
+
+namespace {
+class llm_graph_input_router_probe final : public llm_graph_input_i {
+public:
+    llm_graph_input_router_probe(ggml_tensor * input, xllama::diagnostics::RouterOperand operand)
+        : input_(input), values_(operand.elements, operand.elements + operand.count), address_(operand.address) {}
+
+    void set_input(const llama_ubatch * ubatch) override {
+        if (ubatch->n_tokens != 1 || !ubatch->pos || !ubatch->token ||
+            ubatch->pos[0] != address_.position || ubatch->token[0] != address_.token) {
+            throw std::logic_error("router diagnostic graph input frame changed");
+        }
+        xllama::diagnostics::set_router_operand(input_, {address_, values_.data(), values_.size()});
+    }
+
+private:
+    ggml_tensor * input_;
+    std::vector<float> values_;
+    xllama::diagnostics::RouterAddress address_;
+};
+} // namespace
 
 #include "llama-impl.h"
 #include "llama-model.h"
@@ -1526,6 +1548,7 @@ llm_graph_context::llm_graph_context(const llm_graph_params & params) :
     prec_policy      (params.prec_policy),
     samplers         (params.samplers),
     cb_func          (params.cb),
+    diagnostic_router_decode(params.diagnostic_router_decode),
     res              (params.res),
     ctx0             (res->get_ctx()),
     gf               (res->get_gf()) {
@@ -1766,6 +1789,7 @@ llm_graph_qkv llm_graph_context::build_qkv(
             cb(Kcur, "Kcur_clamped", il);
         }
         Vcur = build_lora_mm(layer.wv, cur, layer.wv_s);
+        if (arch == LLM_ARCH_LFM2MOE) cb(Vcur,"@capture.lfm2.V_projection",il);
         if (reshape) {
             cb(Vcur, "Vcur", il);
         }
@@ -2073,7 +2097,24 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     ggml_tensor * logits = nullptr;
 
     if (probs_in == nullptr) {
-        logits = build_lora_mm(gate_inp, cur); // [n_expert, n_tokens]
+        auto * right = cur;
+        if (diagnostic_router_decode && cparams.diagnostic_router_operand &&
+            arch == LLM_ARCH_LFM2MOE && ubatch.n_tokens == 1 && ubatch.pos && ubatch.token) {
+            size_t count = 0;
+            const xllama::diagnostics::RouterAddress address{il, ubatch.pos[0], ubatch.token[0], 0};
+            const auto * values = cparams.diagnostic_router_operand(
+                    cparams.diagnostic_router_user_data, address.layer, address.position,
+                    address.token, address.occurrence, &count);
+            if (values) {
+                if (!loras->empty()) {
+                    throw std::invalid_argument("private router operand requires an unadapted consumer");
+                }
+                xllama::diagnostics::RouterOperand operand{address, values, count};
+                right = xllama::diagnostics::router_operand_input(ctx0, gate_inp, cur, operand);
+                res->add_input(std::make_unique<llm_graph_input_router_probe>(right, operand));
+            }
+        }
+        logits = build_lora_mm(gate_inp, right); // [n_expert, n_tokens]
         if (gating_op == LLAMA_EXPERT_GATING_FUNC_TYPE_SQRT_SOFTPLUS) {
             ggml_prec_set_acc(logits, GGML_PREC_F32);
         }

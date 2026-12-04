@@ -391,6 +391,10 @@ extern "C" {
 
         ggml_capture_callback cb_capture;
         void * cb_capture_user_data;
+        // Experimental, in-process diagnostic. Null keeps normal graph construction.
+        // The producer returns borrowed, admitted F32 bytes for this exact invocation.
+        const float * (*diagnostic_router_operand)(void *, int32_t, int32_t, llama_token, uint32_t, size_t *);
+        void * diagnostic_router_user_data;
         ggml_backend_sched_eval_callback cb_eval;
         void * cb_eval_user_data;
 
