@@ -1,0 +1,20 @@
+{
+  "schema": "ua50-bounded-20261127-sign-pair-input-v1",
+  "InstalledVersion": "1.7.0.1530",
+  "PatchedVersion": "1.7.0.1532",
+  "RecoveryVersion": "1.7.0.1533",
+  "Patched": {
+    "Package": "patched/xllama_1.7.0.0_x64.msix",
+    "PackageSHA256": "a5bc70d5a51d0c1aa41f689b814db77ecd26134a94072d12b49ef9b0c8802d90",
+    "SourceReceipt": "patched/UA50-SOURCE-RECEIPT.json",
+    "SourceReceiptSHA256": "9ab798907df4284e02d241192c52f51adb8d2f58859e64e5b7a37d87646db580",
+    "BuildReceipt": "patched/BUILD-RECEIPT.json",
+    "BuildReceiptSHA256": "e9608b030aad68671d085a4878b190ec12186f13b18e6e76d14177fd93b912c0"
+  },
+  "Stock": {
+    "Package": "stock/xllama_1.7.0.0_x64.msix",
+    "PackageSHA256": "ff6b605c4004fccbb0be6c9f641b537dcb0eef9e2d2822924ed91448b5527052",
+    "SourceReceipt": "stock/UA50-SOURCE-RECEIPT.json",
+    "SourceReceiptSHA256": "b3825498c975a6fdc88f6ba60ed4346ceeec0cf6bac59171e046cdb49b7e7304"
+  }
+}
