@@ -7,7 +7,7 @@ import stat
 import subprocess
 import sys
 
-LOCK_SHA = '7ce27624956bc47090b9b3e2a6867a574b29f9f9dfdb0e45d92f5ee24e7c47e1'
+LOCK_SHA = '8dc062053dad169366509c573bc22083790ac203c19f4c63762d9a112fc0a5eb'
 ROOT = pathlib.Path(__file__).resolve().parent
 BASE_PATCH_LOCK = 'ee2b5f939e2ec7b069453ab8d8a3e4693e75258b256727264e757b5987cd3da9'
 

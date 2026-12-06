@@ -40,7 +40,7 @@ class OperandCapture {
     std::shared_ptr<ExpertRowsProbe> expert_;
     uint32_t arm_=0, position_=0, token_=0;
     uint64_t epoch_=0, graph_=0;
-    bool failed_=false, used_=false;
+    bool failed_=false, used_=false, frame_active_=false;
 
     struct Projection {
         ggml_tensor* tensor=nullptr;
@@ -129,7 +129,7 @@ class OperandCapture {
 
     void register_tensor(const ggml_capture_event& e) {
         std::string_view label=e.semantic;
-        for(size_t i=0;i<projections_.size();++i) {
+        for(size_t i=0;i<plan_.projections.size();++i) {
             const auto& p=plan_.projections[i];
             if (e.layer!=int32_t(p.layer) || position_!=p.position || token_!=p.token) continue;
             const char* point=p.point=="V"?"@capture.lfm2.V_projection":
@@ -143,7 +143,7 @@ class OperandCapture {
             binding.tensor=e.tensor;
             binding.probe=std::make_unique<ProjectionProbe>(owner_,e.tensor,p.rows);
         }
-        if (e.layer==int32_t(plan_.kv_layer) && position_==plan_.kv_position && token_==plan_.kv_token) {
+        if (!plan_.router_only && e.layer==int32_t(plan_.kv_layer) && position_==plan_.kv_position && token_==plan_.kv_token) {
             if(label=="@capture.kv.K.read") {
                 need(!kq_ || kq_==e.tensor,"duplicate selected KQ");
                 kq_=e.tensor;
@@ -172,29 +172,35 @@ public:
         need(replacement_.size()==(config_->substituted?plan_.router_columns:0),"admitted vector extent");
         metadata_.reserve(plan_.limits.records);
         groups_.reserve(12);
-        expert_=std::make_shared<ExpertRowsProbe>(owner_,ExpertRowsSpec{plan_.expert_position,
+        if (!plan_.router_only) expert_=std::make_shared<ExpertRowsProbe>(owner_,ExpertRowsSpec{plan_.expert_position,
             plan_.expert_token,3*(plan_.expert_layer-2)+1,plan_.expert_id,0,plan_.expert_rows},
             [this](uint32_t id,const ggml_tensor* t,const ggml_tensor* consumer,const char* kind,const char* semantic){
                 note(id,t,consumer,plan_.expert_layer,kind,semantic);
             });
     }
 
-    void context(uint32_t arm) { arm_=arm; ++epoch_; used_=false; }
+    void context(uint32_t arm) {
+        arm_=arm; ++epoch_; used_=false;
+        // Context creation reserves graphs before the first admitted decode.
+        // The previous context's final address cannot select those callbacks.
+        frame_active_=false;
+    }
     void frame(uint32_t position,uint32_t token) {
-        position_=position; token_=token; ++graph_;
+        position_=position; token_=token; ++graph_; frame_active_=true;
         for (auto& b:projections_) b={};
         kv_.reset(); kq_=pv_=nullptr; router_={}; router_records_={};
         key_consumer_={};key_dependencies_.clear();
     }
 
     const float* replacement(int32_t layer,int32_t position,int32_t token,uint32_t occurrence,size_t* count) {
-        if (config_->arm!=arm_ || !(diagnostics::RouterAddress{layer,position,token,occurrence}==plan_.router)) return nullptr;
+        if (!frame_active_ || config_->arm!=arm_ || !(diagnostics::RouterAddress{layer,position,token,occurrence}==plan_.router)) return nullptr;
         need(!used_ && count && !replacement_.empty(),"private operand duplicated");
         used_=true; *count=replacement_.size();
         return replacement_.data();
     }
 
     bool projection(const ggml_capture_projection_event& e) noexcept {
+        if (!frame_active_) return false;
         try {
             for(size_t i=0;i<projections_.size();++i) {
                 auto& b=projections_[i];
@@ -209,6 +215,7 @@ public:
     }
 
     bool event(const ggml_capture_event& e) noexcept {
+        if (!frame_active_) return false;
         try {
             auto measured=owner_.instrument();
             if(e.semantic && e.tensor && (e.kind==GGML_CAPTURE_REGISTER||e.kind==GGML_CAPTURE_STATE_READ)) register_tensor(e);
@@ -287,6 +294,7 @@ public:
 
     std::vector<OperandGroup> groups() const {
         auto all=groups_;
+        if (!expert_) return all;
         for(const auto& e:expert_->receipts()) {
             OperandGroup row;
             row.point="EXPERT";row.arm=e.phase==1?"CPU":"HYBRID";row.epoch=e.phase;
@@ -299,7 +307,16 @@ public:
     }
     const auto& metadata() const { return metadata_; }
     std::shared_ptr<ua50::DispatchObserver> expert() const { return expert_; }
-    bool failed() const { return failed_ || expert_->failed(); }
+    bool failed() const { return failed_ || (expert_ && expert_->failed()); }
+    bool routers_complete() const {
+        unsigned arms=0;
+        for (const auto& group:groups_) if (group.point=="ROUTER") {
+            const unsigned bit=group.arm=="CPU"?1:2;
+            if (!group.complete || (arms&bit)) return false;
+            arms|=bit;
+        }
+        return arms==3;
+    }
 };
 
 } // namespace xllama::capture

@@ -26,6 +26,7 @@ struct LocalOperandPlan {
     std::vector<uint32_t> cells, channels, query_heads;
     uint32_t expert_layer = 0, expert_position = 0, expert_token = 0, expert_id = 0;
     std::vector<uint32_t> expert_rows;
+    bool router_only = false;
     OperandCost cost;
     Limits limits;
 };
@@ -72,7 +73,12 @@ inline LocalOperandPlan parse_local_operand_plan(const dev_run::Json& j) {
     out.cost.router(out.router_columns, out.experts, out.top, hashes.array.size());
 
     const auto& projections = j.at("projections");
-    need(projections.type == Json::Type::array && projections.array.size() == 3, "local projection count");
+    need(projections.type == Json::Type::array, "local projection list");
+    out.router_only = projections.array.empty();
+    need(out.router_only
+            ? j.at("kv").type == Json::Type::null && j.at("expert").type == Json::Type::null
+            : projections.array.size() == 3,
+         "router-only or full operand selection");
     for (const auto& value : projections.array) {
         value.keys({"point","layer","position","token","columns","outputs","packed","first_zero_block","rows"});
         LocalProjection p{};
@@ -94,29 +100,32 @@ inline LocalOperandPlan parse_local_operand_plan(const dev_run::Json& j) {
         out.cost.projection(p.columns,p.rows.size(),p.packed);
         out.projections.push_back(std::move(p));
     }
-    const auto& kv = j.at("kv");
-    kv.keys({"layer","position","token","extent","kv_head","cells","channels","query_heads"});
-    out.kv_layer = u32(kv,"layer",0,39);
-    out.kv_position = u32(kv,"position",0,128);
-    out.kv_token = u32(kv,"token",0,127999);
-    out.kv_extent = u32(kv,"extent",1,512);
-    out.kv_head = u32(kv,"kv_head",0,7);
-    out.cells = plan_indices(kv.at("cells"),32,out.kv_extent-1);
-    out.channels = plan_indices(kv.at("channels"),32,63);
-    out.query_heads = plan_indices(kv.at("query_heads"),16,31);
-    for (auto head : out.query_heads) {
-        need(head/4 == out.kv_head, "local KV GQA head");
+    if (!out.router_only) {
+        const auto& kv = j.at("kv");
+        kv.keys({"layer","position","token","extent","kv_head","cells","channels","query_heads"});
+        out.kv_layer = u32(kv,"layer",0,39);
+        out.kv_position = u32(kv,"position",0,128);
+        out.kv_token = u32(kv,"token",0,127999);
+        out.kv_extent = u32(kv,"extent",1,512);
+        out.kv_head = u32(kv,"kv_head",0,7);
+        out.cells = plan_indices(kv.at("cells"),32,out.kv_extent-1);
+        out.channels = plan_indices(kv.at("channels"),32,63);
+        out.query_heads = plan_indices(kv.at("query_heads"),16,31);
+        for (auto head : out.query_heads) {
+            need(head/4 == out.kv_head, "local KV GQA head");
+        }
+        out.cost.kv(out.cells.size(),out.channels.size(),out.query_heads.size(),out.kv_extent);
+        const auto& expert = j.at("expert");
+        expert.keys({"layer","position","token","expert","role","rows"});
+        expert.at("role").eq("down");
+        out.expert_layer = u32(expert,"layer",2,39);
+        out.expert_position = u32(expert,"position",0,128);
+        out.expert_token = u32(expert,"token",0,127999);
+        out.expert_id = u32(expert,"expert",0,63);
+        out.expert_rows = plan_indices(expert.at("rows"),8,2047);
+        out.cost.expert(1536,out.expert_rows.size());
     }
-    out.cost.kv(out.cells.size(),out.channels.size(),out.query_heads.size(),out.kv_extent);
-    const auto& expert = j.at("expert");
-    expert.keys({"layer","position","token","expert","role","rows"});
-    expert.at("role").eq("down");
-    out.expert_layer = u32(expert,"layer",2,39);
-    out.expert_position = u32(expert,"position",0,128);
-    out.expert_token = u32(expert,"token",0,127999);
-    out.expert_id = u32(expert,"expert",0,63);
-    out.expert_rows = plan_indices(expert.at("rows"),8,2047);
-    out.cost.expert(1536,out.expert_rows.size());
+
     const auto& l = j.at("limits");
     l.keys({"records","raw","bundle","index","owner","work","time_ms"});
     out.limits = {u32(l,"records",1,64), u32(l,"raw",1,1048576), u32(l,"bundle",248,1081344),

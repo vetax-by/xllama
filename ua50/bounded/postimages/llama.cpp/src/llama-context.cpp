@@ -1414,7 +1414,9 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
     // the new graph parameters
     // in order to correctly reuse a graph, it's full topology has to be uniquely determined by these parameters
     auto gparams = graph_params(res, ubatch, mctx, gtype);
-    gparams.diagnostic_router_decode = gtype == LLM_GRAPH_TYPE_DECODER;
+    // A normal llama_decode uses the DEFAULT graph. This gate is only
+    // set when executing an ubatch; reserve and encode graphs stay excluded.
+    gparams.diagnostic_router_decode = gtype == LLM_GRAPH_TYPE_DEFAULT || gtype == LLM_GRAPH_TYPE_DECODER;
 
     if (!graph_reuse_disable && !cparams.diagnostic_router_operand &&
         gf_res_prev_active == res && res->can_reuse(gparams)) {

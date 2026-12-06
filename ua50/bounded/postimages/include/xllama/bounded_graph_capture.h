@@ -97,6 +97,12 @@ public:
   if(operands_)append(operands_->groups());if(expert_){append(expert_->groups());append(expert_->cache_groups());append(expert_->gpu_groups());}if(parameter_)append(parameter_->groups());if(edge_)append(edge_->groups());if(arithmetic_)append(arithmetic_->groups());if(state_)append(state_->groups());if(plan_.profile=="R0")append(groups_);if(worker_)append(worker_->groups());if(observer_)append(observer_->groups());
   for(auto g:lifecycle_){g.id=uint32_t(out.size()+1);const auto&m=metadata();const auto&r=owner_.records();for(size_t i=0;i<m.size();++i)if(m[i].source.context==g.context&&m[i].event.sequence>=g.completion)g.records.push_back(r[i].id);out.emplace_back(std::move(g));}need(out.size()<=64,"combined group cap");return out;}
  bool operand_enabled()const{return bool(operands_);}
+ void require_operand_coverage()const {
+  if (operands_) {
+   need(!unavailable(),"operand capture adapter unavailable");
+   need(operands_->routers_complete(),"operand router capture incomplete");
+  }
+ }
  static bool projection_callback(const ggml_capture_projection_event* event,void* p) noexcept{
   auto& self=*static_cast<GraphCapture*>(p);
   std::lock_guard<std::mutex> guard(self.mutex_);
@@ -115,6 +121,7 @@ public:
 struct SealedGraphCapture { std::vector<unsigned char> binary; std::string index; };
 inline SealedGraphCapture seal_graph_capture(GraphCapture& capture_,const Identity& identity,
                                              const Hash& digest,size_t index_cap) {
+ capture_.require_operand_coverage();
  const auto id=identity.json();
  auto binary=capture_.owner().finish(digest(id.data(),id.size()));
  auto measured=capture_.owner().instrument();
