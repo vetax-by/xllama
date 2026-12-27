@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   sign-copies:
-    if: github.ref == 'refs/heads/codex/ua50-ssd-moe'
+    if: github.ref == 'refs/heads/sign/operand-default-e2e-8dc06205'
     runs-on: windows-2022
     timeout-minutes: 20
     env:
@@ -39,13 +39,13 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $pins = @{
             'package_copy.py' = 'f4ee7c692e7194f3ebc97ee38f8537e29ec6a618ccde74126a37e260710492ce'
-            'sign_copy.ps1' = 'cbc6aee4ad865a1a31949567d831801465115ed623fd1108863f1b776848dac8'
-            'sign_ephemeral_pair.ps1' = '121ef0d2ea6d0ce7b2fc91926abc49f1274e19544951a2998c77cbda174334b1'
-            'validate_pair_inputs.py' = 'daea296087ada83a8f54b1132384c38a5c2ef45dc4b0c156d4963c5305771fa1'
-            'input-template.json' = 'b917e4247126d50d811f165288a35cc59197a73edfc153eea1f50347ac4cfe6e'
+            'sign_copy.ps1' = 'af3e22ae89a3524165c81a36b08119446714c079fed71f628748267c3e87fa13'
+            'sign_ephemeral_pair.ps1' = 'd91735d3dd5251b4637b0d8d33db0f971229cfd402b7d3abcffab78acf252078'
+            'validate_pair_inputs.py' = '69cc40013dd34de71cdc1110e9ea4e7f5bd282e8e365446e714e59c1bb5b1e7d'
+            'selected-input.json' = '927d62f29729160175f2dc63a668525019e6d88a96fd4060cbb6a0bb354124f2'
           }
           foreach ($name in $pins.Keys) {
-            $path = Join-Path 'operator/ua50/signing/bounded' $name
+            $path = Join-Path 'operator/ua50/signing/operand-default-e2e-8dc06205' $name
             if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins[$name]) { throw "Source pin mismatch: $name" }
             if ($name.EndsWith('.ps1')) {
               $tokens = $null; $errors = $null
@@ -53,7 +53,7 @@ jobs:
               if ($errors.Count -ne 0) { throw "PowerShell parse refused: $name" }
             }
           }
-      # Independent unsigned QA RESULT SHA256: d28ea44752412a023083f9d27840f89ebf1d5cb09851a9a81e3df72bbe6c3cda.
+      # Independent unsigned QA RESULT SHA256: ddb87a23433921a97cbf19c235b14a64ffb8f17dc4b651f699630c42575e4028.
       - name: Download two exact accepted unsigned artifacts
         timeout-minutes: 5
         env:
@@ -63,16 +63,38 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP 'accepted-unsigned-pair'
           if (Test-Path -LiteralPath $root) { throw 'Exclusive artifact root required' }
           New-Item -ItemType Directory -Path $root | Out-Null
-          gh run download 44577045317 --repo vetax-by/xllama --name bounded-unsigned-44577045317 --dir (Join-Path $root 'patched')
-          if ($LASTEXITCODE -ne 0) { throw 'Exact patched artifact download failed; no retry' }
+          # Exact retained archive from run 47669068726.
+          $transport = Join-Path $root 'patched-transport'
+          New-Item -ItemType Directory -Path $transport | Out-Null
+          gh release download ua123-unsigned-47669068726-v1 --repo vetax-by/xllama --pattern ua123-unsigned-47669068726-3c16d7b6.zip --dir $transport
+          if ($LASTEXITCODE -ne 0) { throw 'Exact retained patched archive download failed; no retry' }
+          $archive = Join-Path $transport 'ua123-unsigned-47669068726-3c16d7b6.zip'
+          if ((Get-Item -LiteralPath $archive).Length -ne 20305719) { throw 'Retained patched archive size mismatch' }
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne '3c16d7b6415c12cb8cc650966b1e3ecd92829e9da8be99eed94933d16e057306') { throw 'Retained patched archive SHA mismatch' }
+          $members = @{
+            'BUILD-RECEIPT.json' = 1342
+            'UA50-SOURCE-RECEIPT.json' = 43354
+            'xllama_1.7.0.0_x64.msix' = 20359408
+            'BOUNDED-SHADER-RECEIPT.json' = 1012
+          }
+          $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+          try {
+            if ($zip.Entries.Count -ne 4) { throw 'Retained patched archive member count mismatch' }
+            $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            foreach ($entry in $zip.Entries) {
+              if (-not $members.ContainsKey($entry.FullName) -or -not $seen.Add($entry.FullName)) { throw 'Retained patched archive member refused' }
+              if ($entry.Length -ne $members[$entry.FullName]) { throw 'Retained patched member length mismatch' }
+            }
+          } finally { $zip.Dispose() }
+          Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $root 'patched')
           $patchedPackage = Join-Path $root 'patched/xllama_1.7.0.0_x64.msix'
           $patchedReceipt = Join-Path $root 'patched/UA50-SOURCE-RECEIPT.json'
           $buildReceipt = Join-Path $root 'patched/BUILD-RECEIPT.json'
-          if ((Get-FileHash -LiteralPath $patchedPackage -Algorithm SHA256).Hash.ToLowerInvariant() -ne '05c9d3d14cd6ea1b674918b9d5e87489b66aa6d6c06a1ee95aa85daef4115cb4') { throw 'Patched package SHA mismatch' }
-          if ((Get-FileHash -LiteralPath $patchedReceipt -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'c6b85941113c79dc992e735c220c8342ce2e9756304b88ef104736755ab0d6a1') { throw 'Patched receipt SHA mismatch' }
-          if ((Get-FileHash -LiteralPath $buildReceipt -Algorithm SHA256).Hash.ToLowerInvariant() -ne '7ad1ef8a72d7f5fa991ad9ffa94b12a591e9ab3aa2876cac463894c1d1c954e5') { throw 'Patched build receipt SHA mismatch' }
+          if ((Get-FileHash -LiteralPath $patchedPackage -Algorithm SHA256).Hash.ToLowerInvariant() -ne '5bd159181b2badd7f964dbf6c1319d7a734cb045bf23e214ce9a00115715256c') { throw 'Patched package SHA mismatch' }
+          if ((Get-FileHash -LiteralPath $patchedReceipt -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'eecabf0df80c8442191c757f5667258d64894be85986d832f0db0f2e1221008c') { throw 'Patched receipt SHA mismatch' }
+          if ((Get-FileHash -LiteralPath $buildReceipt -Algorithm SHA256).Hash.ToLowerInvariant() -ne '1ec52ca54989a1e67e3f7166fdd6ef6477ae0e1557908a1c1649266f5e59f6e7') { throw 'Patched build receipt SHA mismatch' }
           $shaderReceipt = Join-Path $root 'patched/BOUNDED-SHADER-RECEIPT.json'
-          if ((Get-FileHash -LiteralPath $shaderReceipt -Algorithm SHA256).Hash.ToLowerInvariant() -ne '6b442043f8d8e994ae6391c13cd7634984018648fd23d607924dee4d7890c0dc') { throw 'Bounded shader receipt SHA mismatch' }
+          if ((Get-FileHash -LiteralPath $shaderReceipt -Algorithm SHA256).Hash.ToLowerInvariant() -ne '22542e30fed05fa7940ffa995aa988cc611fd9ab7cbb510b316ae46f4f4ac04b') { throw 'Bounded shader receipt SHA mismatch' }
           # Byte-exact retained archive from accepted run43592901046; transport mirror only, no rebuild.
           $transport = Join-Path $root 'stock-transport'
           New-Item -ItemType Directory -Path $transport | Out-Null
@@ -101,14 +123,10 @@ jobs:
         timeout-minutes: 10
         run: |
           $ErrorActionPreference = 'Stop'
-          $plan = Get-Content -LiteralPath 'operator/ua50/signing/bounded/input-template.json' -Raw | ConvertFrom-Json
-          if ($plan.InstalledVersion -cne '1.7.0.1524' -or $plan.PatchedVersion -cne '1.7.0.1526' -or $plan.RecoveryVersion -cne '1.7.0.1527') { throw 'Selected version triplet changed' }
-          $planPath = Join-Path $env:RUNNER_TEMP 'selected-signing-inputs.json'
-          if (Test-Path -LiteralPath $planPath) { throw 'Exclusive input plan required' }
-          $plan | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $planPath -Encoding utf8NoBOM
-          $planSha = (Get-FileHash -LiteralPath $planPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $planPath = (Resolve-Path -LiteralPath 'operator/ua50/signing/operand-default-e2e-8dc06205/selected-input.json').Path
+          $planSha = '927d62f29729160175f2dc63a668525019e6d88a96fd4060cbb6a0bb354124f2'
           $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin/10.0.22621.0/x64'
-          & operator/ua50/signing/bounded/sign_ephemeral_pair.ps1 -InputPlan $planPath -InputPlanSha256 $planSha `
+          & operator/ua50/signing/operand-default-e2e-8dc06205/sign_ephemeral_pair.ps1 -InputPlan $planPath -InputPlanSha256 $planSha `
             -ArtifactRoot (Join-Path $env:RUNNER_TEMP 'accepted-unsigned-pair') `
             -PrivateRoot (Join-Path $env:RUNNER_TEMP 'owned-signing-private') `
             -Output (Join-Path $env:RUNNER_TEMP 'public-signed-pair') -SdkBin $sdk -PublicTrustScope LocalMachine
