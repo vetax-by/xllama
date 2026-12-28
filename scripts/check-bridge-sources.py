@@ -6,8 +6,8 @@ uwp/xllama.vcxproj (MSVC). A bridge source added to one and forgotten in the
 other only fails on the platform that misses it. Every src/bridge/*.cpp must
 be in CMakeLists.txt and in the vcxproj, except the documented exclusions.
 
---not-in-uwp prints the names of NOT_IN_UWP, one per line, so that
-check-win-syntax.sh leaves out the sources no Windows build compiles.
+--not-in-default-uwp includes the opt-in stream sources so that
+check-win-syntax.sh leaves out sources requiring optional patches.
 """
 from pathlib import Path
 import re
@@ -23,11 +23,15 @@ NOT_IN_UWP = {
     "moe_expert_stream.cpp": "optional host CPU expert streaming (#480); needs patches/moe/, "
     "which no UWP variant applies; the console stage is #481",
 }
-NOT_IN_CMAKE = {}
+NOT_IN_CMAKE = {
+    "uwp/windows_held_reader.cpp": "UWP SDK and AppContainer handles",
+}
+# The Reader needs SDK headers only. Check it even without the MoE patches.
+OPTIONAL_STREAM = set()
 
 
 def cmake_sources(text):
-    return set(re.findall(r"src/bridge/([A-Za-z0-9_]+\.cpp)", text))
+    return set(re.findall(r"src/bridge/([A-Za-z0-9_/]+\.cpp)", text))
 
 
 def vcxproj_sources(path):
@@ -35,7 +39,7 @@ def vcxproj_sources(path):
     for entry in ET.parse(path).iter(MSBUILD + "ClCompile"):
         include = entry.get("Include", "").replace("\\", "/")
         if include.startswith("../src/bridge/"):
-            found.add(include.rsplit("/", 1)[1])
+            found.add(include[len("../src/bridge/"):])
     return found
 
 
@@ -43,7 +47,11 @@ def main():
     if sys.argv[1:] == ["--not-in-uwp"]:
         print("\n".join(sorted(NOT_IN_UWP)))
         return 0
-    on_disk = {p.name for p in (ROOT / "src" / "bridge").glob("*.cpp")}
+    if sys.argv[1:] == ["--not-in-default-uwp"]:
+        print("\n".join(sorted(set(NOT_IN_UWP) | OPTIONAL_STREAM)))
+        return 0
+    bridge = ROOT / "src" / "bridge"
+    on_disk = {p.relative_to(bridge).as_posix() for p in bridge.rglob("*.cpp")}
     cmake = cmake_sources((ROOT / "CMakeLists.txt").read_text(encoding="utf-8"))
     uwp = vcxproj_sources(ROOT / "uwp" / "xllama.vcxproj")
     errors = []

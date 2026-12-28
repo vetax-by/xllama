@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.22)
+project(held-reader LANGUAGES CXX)
+enable_testing()
+set(root "${CMAKE_CURRENT_SOURCE_DIR}/../../..")
+add_executable(held-reader smoke.cpp "${root}/src/bridge/uwp/windows_held_reader.cpp")
+target_compile_features(held-reader PRIVATE cxx_std_17)
+target_include_directories(held-reader PRIVATE "${root}/include" "${root}/src/bridge"
+    "${root}/llama.cpp/ggml/include")
+target_link_libraries(held-reader PRIVATE bcrypt)
+add_test(NAME held-reader COMMAND held-reader)
+set_tests_properties(held-reader PROPERTIES TIMEOUT 30)

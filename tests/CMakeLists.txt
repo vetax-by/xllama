@@ -283,3 +283,13 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} -m unittest tests/test_doc_layout.py
              WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 endif()
+
+# The standalone test needs only C++17. CTest also links the upstream cache
+# in the ordinary configured build, including its GGML dependencies.
+find_package(Threads REQUIRED)
+add_executable(test-staged-reader test_staged_reader.cpp)
+target_compile_features(test-staged-reader PRIVATE cxx_std_17)
+target_compile_definitions(test-staged-reader PRIVATE STAGED_READER_CACHE_TEST)
+target_link_libraries(test-staged-reader PRIVATE Threads::Threads xllama)
+add_test(NAME test-staged-reader COMMAND test-staged-reader)
+set_tests_properties(test-staged-reader PROPERTIES TIMEOUT 12)
