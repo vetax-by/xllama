@@ -473,3 +473,64 @@ TEST_CASE("moe expert stream: refusals happen at open, before any allocation") {
                         std::runtime_error);
     }
 }
+
+TEST_CASE("moe expert stream: the held source survives replacement of the original path") {
+    struct BorrowedReader final : xllama::MoeExpertReader {
+        explicit BorrowedReader(FILE* file) : fd(fileno(file)) {}
+        size_t read(uint64_t offset, unsigned char* dst, size_t bytes) override {
+            const auto n = ::pread(fd, dst, bytes, static_cast<off_t>(offset));
+            if (n < 0)
+                throw std::runtime_error("pread failed");
+            ++reads;
+            return static_cast<size_t>(n);
+        }
+        int fd;
+        size_t reads = 0;
+    };
+
+    TestTmpDir dir;
+    const auto path = dir.path / "held.gguf";
+    write_fixture(path, "lfm2moe", kMixed);
+    const auto expected = resident_rows(path, 1);
+    const auto bytes = std::filesystem::file_size(path);
+    using File = std::unique_ptr<FILE, int (*)(FILE*)>;
+    File file(std::fopen(path.c_str(), "rb"), std::fclose);
+    REQUIRE(file != nullptr);
+    auto reader = std::make_shared<BorrowedReader>(file.get());
+    std::filesystem::remove(path);
+    {
+        File replacement(std::fopen(path.c_str(), "wb"), std::fclose);
+        REQUIRE(replacement != nullptr);
+        REQUIRE(std::fputs("different file", replacement.get()) >= 0);
+    }
+
+    REQUIRE(std::fseek(file.get(), 7, SEEK_SET) == 0);
+    auto stream = xllama::MoeExpertStream::open_held(file.get(), reader, bytes, slots(2));
+    REQUIRE(stream != nullptr);
+    CHECK(stream->plan().routed_tensors == 6);
+    REQUIRE(std::fseek(file.get(), 11, SEEK_SET) == 0);
+    auto params = llama_model_default_params();
+    params.n_gpu_layers = 0;
+    params.load_mode = LLAMA_LOAD_MODE_NONE;
+    params.lazy_mode = LLAMA_LAZY_MODE_OFF;
+    params.use_extra_bufts = false;
+    params.tensor_buft_overrides = stream->tensor_overrides();
+    ModelPtr model(stream->load_held_model(params));
+    REQUIRE(model != nullptr);
+    stream->check_bound();
+    CHECK(reader->reads == 0);
+    auto ctx = context(model.get(), 1);
+    REQUIRE(ctx != nullptr);
+    Rows rows;
+    REQUIRE(run(ctx.get(), rows) == 0);
+    CHECK(reader->reads > 0);
+    CHECK(stream->error().empty());
+    require_bitwise_equal(expected, rows);
+    ctx.reset();
+    model.reset();
+    stream.reset();
+    REQUIRE(std::fseek(file.get(), 0, SEEK_SET) == 0);
+    char magic[4];
+    REQUIRE(std::fread(magic, 1, sizeof magic, file.get()) == sizeof magic);
+    CHECK(std::memcmp(magic, "GGUF", sizeof magic) == 0);
+}

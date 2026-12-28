@@ -16,14 +16,17 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstdio>
 #include <memory>
 #include <string>
 
 namespace xllama {
 
 struct MoeExpertStreamOptions {
-    size_t slots = 2;        // cache slots, each as large as the largest routed expert
+    size_t slots = 2; // cache slots, each as large as the largest routed expert
+
     size_t budget_bytes = 0; // refuse when the cache needs more; 0 admits the slots as given
+    bool defer_cache = false;
 };
 
 struct MoeExpertStreamPlan {
@@ -45,6 +48,16 @@ class MoeExpertStream {
     // budget. Throws std::runtime_error naming the reason.
     static std::unique_ptr<MoeExpertStream> open(const std::string& gguf_path,
                                                  const MoeExpertStreamOptions& options);
+    // Borrow one binary, seekable FILE for both GGUF parsing and model loading.
+    // The caller binds reader/bytes to that same verified file. Reader reads
+    // use absolute offsets, independent of the stdio cursor. Do not use the
+    // cursor concurrently. Destroy model, then stream, then close the FILE.
+    static std::unique_ptr<MoeExpertStream> open_held(FILE* file,
+                                                      std::shared_ptr<MoeExpertReader> reader,
+                                                      uint64_t bytes,
+                                                      const MoeExpertStreamOptions& options);
+    // Supply this stream's overrides, just as for a path-based load.
+    llama_model* load_held_model(llama_model_params params) const;
     ~MoeExpertStream();
     MoeExpertStream(const MoeExpertStream&) = delete;
     MoeExpertStream& operator=(const MoeExpertStream&) = delete;
@@ -60,17 +73,27 @@ class MoeExpertStream {
     // After llama_model_load_from_file: throws unless every routed tensor of the
     // GGUF was allocated in the expert-stream buffer with its file shape and type.
     void check_bound() const;
+    void activate_cache();
 
     // A set flag makes the next expert read fail as cancelled.
     void set_stop(const std::atomic_bool* stop) noexcept;
+
+    // Only a typed cooperative stop may be consumed after graph synchronization.
+    bool consume_cancelled_read() noexcept;
 
     // Why the last acquire failed (a failed decode); empty when none did.
     const std::string& error() const noexcept;
     const MoeCacheCounters& counters() const noexcept;
 
+    uint64_t acquisitions() const noexcept;
+    uint64_t releases() const noexcept;
+
     struct Impl; // opaque; public only for the ggml provider callbacks
 
   private:
+    static std::unique_ptr<MoeExpertStream> open_impl(const std::string& label,
+                                                      const MoeExpertStreamOptions& options,
+                                                      std::unique_ptr<Impl> impl);
     explicit MoeExpertStream(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;
 };

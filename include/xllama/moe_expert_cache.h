@@ -19,6 +19,10 @@ namespace xllama {
 
 // Bound to one immutable open file for the cache lifetime. read() is synchronous:
 // it writes at most bytes, and even on exception no operation may access dst after return.
+struct MoeReadCancelled : std::runtime_error {
+    MoeReadCancelled() : std::runtime_error("expert read cancelled") {}
+};
+
 struct MoeExpertReader {
     virtual ~MoeExpertReader() = default;
     virtual size_t read(uint64_t offset, unsigned char* dst, size_t bytes) = 0;
@@ -283,7 +287,7 @@ class MoeExpertCache {
     }
     static void check_stop(const std::atomic_bool* stop) {
         if (stop && stop->load(std::memory_order_relaxed))
-            throw std::runtime_error("expert read cancelled");
+            throw MoeReadCancelled();
     }
     static bool precedes(const Slot& candidate, const Slot& selected) noexcept {
         if (candidate.valid != selected.valid)

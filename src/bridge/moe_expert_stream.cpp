@@ -6,6 +6,7 @@
 #include "ggml-cpu.h"
 #include "gguf.h"
 #include "xllama/moe_streaming.h"
+#include "xllama/staged_reader_core.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -17,17 +18,15 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-    #error "MoE expert streaming has no Windows reader yet; the console stage is #481"
+#ifndef _WIN32
+    #include <fcntl.h>
+    #include <sys/stat.h>
+    #include <unistd.h>
 #endif
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 namespace xllama {
-
 namespace {
-
+#ifndef _WIN32
 // Holds one open file for the stream's lifetime (MoeExpertReader contract).
 class PosixReader final : public MoeExpertReader {
   public:
@@ -78,6 +77,7 @@ class PosixReader final : public MoeExpertReader {
     uint64_t bytes_ = 0;
 };
 
+#endif
 const char* role_base(MoeRole role) {
     switch (role) {
     case MoeRole::gate_exps:
@@ -113,20 +113,29 @@ struct Routed {
 } // namespace
 
 struct MoeExpertStream::Impl {
-    PosixReader reader;
+    FILE* held = nullptr;
+    FILE* rewind_held() const {
+        if (!held || std::fseek(held, 0, SEEK_SET) != 0 || std::ftell(held) != 0)
+            throw std::runtime_error("held stream rewind failed");
+        return held;
+    }
+    std::shared_ptr<MoeExpertReader> reader;
+    uint64_t file_bytes = 0;
     MoeExpertStreamPlan plan;
     std::vector<Routed> routed;
     std::unordered_map<std::string, size_t> by_name;
     std::unordered_map<const ggml_tensor*, size_t> by_tensor;
     std::unique_ptr<MoeExpertCache> cache;
+    size_t slots = 0;
+    uint64_t acquisitions = 0, releases = 0;
     MoeExpertCache::Lease lease;
     const std::atomic_bool* stop = nullptr;
     std::string error;
+    bool cancelled_read = false;
     std::string pattern;
     llama_model_tensor_buft_override overrides[2]{};
     ggml_backend_buffer_type_t buft = nullptr;
 
-    explicit Impl(const std::string& path) : reader(path) {}
     ~Impl() {
         lease.reset();
         cache.reset();
@@ -164,9 +173,25 @@ struct MoeExpertStream::Impl {
                 throw std::logic_error(std::string("unbound expert tensor ") + ggml_get_name(t));
             if (expert < 0)
                 throw std::out_of_range("negative expert id");
+            if (!cache)
+                throw std::logic_error("inactive cache");
             lease = cache->acquire(it->second, static_cast<uint64_t>(expert), stop);
+            ++acquisitions;
             return lease.data();
+        } catch (const MoeReadCancelled& e) {
+            if (error.empty()) {
+                error = e.what();
+                cancelled_read = true;
+            }
+            return nullptr;
+        } catch (const staged::StoppedRead& e) {
+            if (error.empty()) {
+                error = e.what();
+                cancelled_read = true;
+            }
+            return nullptr;
         } catch (const std::exception& e) {
+            cancelled_read = false;
             error = std::string(ggml_get_name(t)) + " expert " + std::to_string(expert) + ": " +
                     e.what();
             return nullptr;
@@ -174,6 +199,8 @@ struct MoeExpertStream::Impl {
     }
 
     void release() noexcept {
+        if (lease.data())
+            ++releases;
         lease.reset();
     }
 };
@@ -192,10 +219,45 @@ void cb_release(void* ctx, const ggml_tensor*, int64_t) {
 
 std::unique_ptr<MoeExpertStream> MoeExpertStream::open(const std::string& gguf_path,
                                                        const MoeExpertStreamOptions& options) {
-    auto impl = std::make_unique<Impl>(gguf_path);
+#ifdef _WIN32
+    (void)gguf_path;
+    (void)options;
+    throw std::invalid_argument("Windows requires a verified reader");
+#else
+    auto impl = std::make_unique<Impl>();
+    auto reader = std::make_shared<PosixReader>(gguf_path);
+    impl->file_bytes = reader->bytes();
+    impl->reader = std::move(reader);
+    return open_impl(gguf_path, options, std::move(impl));
+#endif
+}
+
+std::unique_ptr<MoeExpertStream> MoeExpertStream::open_held(FILE* file,
+                                                            std::shared_ptr<MoeExpertReader> reader,
+                                                            uint64_t bytes,
+                                                            const MoeExpertStreamOptions& options) {
+    if (!file || !reader || !bytes)
+        throw std::invalid_argument("missing held file, reader or extent");
+    auto impl = std::make_unique<Impl>();
+    impl->held = file;
+    impl->reader = std::move(reader);
+    impl->file_bytes = bytes;
+    return open_impl("held input", options, std::move(impl));
+}
+
+llama_model* MoeExpertStream::load_held_model(llama_model_params params) const {
+    if (!impl_->held || params.tensor_buft_overrides != tensor_overrides())
+        throw std::invalid_argument("held input and matching stream overrides required");
+    return llama_model_load_from_file_ptr(impl_->rewind_held(), params);
+}
+
+std::unique_ptr<MoeExpertStream> MoeExpertStream::open_impl(const std::string& gguf_path,
+                                                            const MoeExpertStreamOptions& options,
+                                                            std::unique_ptr<Impl> impl) {
     ggml_context* meta_raw = nullptr;
     std::unique_ptr<gguf_context, GgufDeleter> gguf(
-        gguf_init_from_file(gguf_path.c_str(), {true, &meta_raw}));
+        impl->held ? gguf_init_from_file_ptr(impl->rewind_held(), {true, &meta_raw})
+                   : gguf_init_from_file(gguf_path.c_str(), {true, &meta_raw}));
     std::unique_ptr<ggml_context, GgmlDeleter> meta(meta_raw);
     if (!gguf || !meta)
         throw std::runtime_error("cannot read the GGUF header of " + gguf_path);
@@ -233,6 +295,11 @@ std::unique_ptr<MoeExpertStream> MoeExpertStream::open(const std::string& gguf_p
         if (t->ne[3] != 1 || t->ne[2] < 1 || !ggml_is_contiguous(t) ||
             static_cast<uint64_t>(t->nb[2]) * static_cast<uint64_t>(t->ne[2]) != ggml_nbytes(t))
             throw std::runtime_error("expert tensor " + name + " is not packed expert-major");
+        const auto offset = gguf_get_tensor_offset(gguf.get(), i);
+        if (data_offset > impl->file_bytes || offset > impl->file_bytes - data_offset ||
+            ggml_nbytes(t) > impl->file_bytes - data_offset - offset ||
+            ggml_nbytes(t) > UINT64_MAX - impl->plan.routed_bytes)
+            throw std::out_of_range("routed extent outside held file");
         Routed r;
         r.name = name;
         r.descriptor = {*role,
@@ -261,10 +328,7 @@ std::unique_ptr<MoeExpertStream> MoeExpertStream::open(const std::string& gguf_p
         throw std::runtime_error("the expert cache needs " + std::to_string(need) +
                                  " bytes, above the budget of " +
                                  std::to_string(options.budget_bytes));
-    // The cache validates every extent against the file and allocates its arena here.
-    impl->cache =
-        std::make_unique<MoeExpertCache>(impl->reader, impl->reader.bytes(), descriptors.data(),
-                                         descriptors.size(), options.slots, slot_bytes, need);
+    impl->slots = options.slots;
 
     impl->plan.arch = arch;
     impl->plan.routed_tensors = impl->routed.size();
@@ -280,7 +344,21 @@ std::unique_ptr<MoeExpertStream> MoeExpertStream::open(const std::string& gguf_p
     impl->buft = ggml_backend_cpu_expert_stream_buffer_type_new(&provider);
     impl->overrides[0] = {impl->pattern.c_str(), impl->buft};
     impl->overrides[1] = {nullptr, nullptr};
-    return std::unique_ptr<MoeExpertStream>(new MoeExpertStream(std::move(impl)));
+    auto result = std::unique_ptr<MoeExpertStream>(new MoeExpertStream(std::move(impl)));
+    if (!options.defer_cache)
+        result->activate_cache();
+    return result;
+}
+
+void MoeExpertStream::activate_cache() {
+    if (impl_->cache)
+        throw std::logic_error("cache already active");
+    std::vector<MoeExpertTensor> descriptors;
+    for (const auto& r : impl_->routed)
+        descriptors.push_back(r.descriptor);
+    impl_->cache = std::make_unique<MoeExpertCache>(
+        *impl_->reader, impl_->file_bytes, descriptors.data(), descriptors.size(), impl_->slots,
+        impl_->plan.slot_bytes, impl_->plan.cache_bytes);
 }
 
 MoeExpertStream::MoeExpertStream(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -307,6 +385,14 @@ void MoeExpertStream::check_bound() const {
                                      " was not allocated in the expert-stream buffer");
 }
 
+bool MoeExpertStream::consume_cancelled_read() noexcept {
+    if (!impl_->cancelled_read || impl_->lease.data() || impl_->acquisitions != impl_->releases)
+        return false;
+    impl_->cancelled_read = false;
+    impl_->error.clear();
+    return true;
+}
+
 void MoeExpertStream::set_stop(const std::atomic_bool* stop) noexcept {
     impl_->stop = stop;
 }
@@ -315,8 +401,16 @@ const std::string& MoeExpertStream::error() const noexcept {
     return impl_->error;
 }
 
+uint64_t MoeExpertStream::acquisitions() const noexcept {
+    return impl_->acquisitions;
+}
+uint64_t MoeExpertStream::releases() const noexcept {
+    return impl_->releases;
+}
+
 const MoeCacheCounters& MoeExpertStream::counters() const noexcept {
-    return impl_->cache->counters();
+    static const MoeCacheCounters empty{};
+    return impl_->cache ? impl_->cache->counters() : empty;
 }
 
 } // namespace xllama

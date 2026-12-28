@@ -114,6 +114,7 @@ add_executable(xllama-tests
     test_moe_resident_operator.cpp
     test_moe_streaming.cpp
     test_moe_expert_cache.cpp
+    test_staged_reader.cpp
     test_model_write.cpp
     test_logit_parity.cpp
     test_tensor_capture.cpp

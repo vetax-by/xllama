@@ -23,11 +23,11 @@ NOT_IN_UWP = {
     "moe_expert_stream.cpp": "optional host CPU expert streaming (#480); needs patches/moe/, "
     "which no UWP variant applies; the console stage is #481",
 }
-NOT_IN_CMAKE = {}
+NOT_IN_CMAKE = {"uwp/windows_held_reader.cpp": "UWP file handles and SDK headers"}
 
 
 def cmake_sources(text):
-    return set(re.findall(r"src/bridge/([A-Za-z0-9_]+\.cpp)", text))
+    return set(re.findall(r"src/bridge/([A-Za-z0-9_/]+\.cpp)", text))
 
 
 def vcxproj_sources(path):
@@ -35,7 +35,7 @@ def vcxproj_sources(path):
     for entry in ET.parse(path).iter(MSBUILD + "ClCompile"):
         include = entry.get("Include", "").replace("\\", "/")
         if include.startswith("../src/bridge/"):
-            found.add(include.rsplit("/", 1)[1])
+            found.add(include[len("../src/bridge/") :])
     return found
 
 
@@ -43,7 +43,8 @@ def main():
     if sys.argv[1:] == ["--not-in-uwp"]:
         print("\n".join(sorted(NOT_IN_UWP)))
         return 0
-    on_disk = {p.name for p in (ROOT / "src" / "bridge").glob("*.cpp")}
+    bridge = ROOT / "src" / "bridge"
+    on_disk = {p.relative_to(bridge).as_posix() for p in bridge.rglob("*.cpp")}
     cmake = cmake_sources((ROOT / "CMakeLists.txt").read_text(encoding="utf-8"))
     uwp = vcxproj_sources(ROOT / "uwp" / "xllama.vcxproj")
     errors = []

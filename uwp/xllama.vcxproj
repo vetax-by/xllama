@@ -451,6 +451,7 @@
     <ClCompile Include="..\src\bridge\thinking_split.cpp" />
     <ClCompile Include="..\src\bridge\tool_budget.cpp" />
     <ClCompile Include="..\src\bridge\moe_streaming.cpp" />
+    <ClCompile Condition="'$(XllamaMoeStreaming)' == 'true'" Include="..\src\bridge\uwp\windows_held_reader.cpp" />
     <ClCompile Include="..\src\bridge\http_framing.cpp" />
     <ClCompile Include="..\src\bridge\api_auth.cpp" />
     <ClCompile Include="..\src\bridge\api_host.cpp" />
