@@ -1,0 +1,79 @@
+name: Streaming Reader unsigned Windows build
+run-name: Streaming Reader x64 native tests and unsigned UWP
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: streaming-reader-unsigned
+  cancel-in-progress: false
+jobs:
+  compile:
+    if: github.repository == 'vetax-by/xllama' && github.ref == 'refs/heads/build/streaming-reader-901a0adf' && github.run_attempt == '1'
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      SELECTED_SOURCE_LOCK: '901a0adf2c264d484908493ee3154caeeeaf0cbb09368e7142fc8e53ccce4276'
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      GIT_CONFIG_KEY_1: core.eol
+      GIT_CONFIG_VALUE_1: lf
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          path: operator
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: gianlucamazza/xllama
+          ref: 4a498164da462bab08e0ad9141052399dd1c2c38
+          persist-credentials: false
+          submodules: false
+          path: product
+      - name: Bind transport and reconstruct the reviewed product
+        shell: bash
+        working-directory: product
+        run: |
+          set -euo pipefail
+          test "$SELECTED_SOURCE_LOCK" = 901a0adf2c264d484908493ee3154caeeeaf0cbb09368e7142fc8e53ccce4276
+          test "$(git -C ../operator rev-parse HEAD)" = "$GITHUB_SHA"
+          echo 'f9ce04681693e59cf377272449cb5b4293115735a22f8fd776ff8d515ef83b4a  ../operator/recipe/build_unsigned.ps1' | sha256sum -c -
+          echo '700aad4e693aa029fe6418414b7a7131a50ccfc835926537e67db63baaae4b76  ../operator/recipe/FULL.patch' | sha256sum -c -
+          test "$(git rev-parse HEAD)" = 4a498164da462bab08e0ad9141052399dd1c2c38
+          git apply --index ../operator/recipe/FULL.patch
+          test "$(git write-tree)" = a0438e1ed2698c77c45577401a926a02d7a6a12f
+          test "$(git rev-parse :llama.cpp)" = 8642541b255bfb5dc39cd351a178be09013a55d6
+          git submodule update --init --depth 1 llama.cpp
+          test "$(git -C llama.cpp rev-parse HEAD)" = 8642541b255bfb5dc39cd351a178be09013a55d6
+          bash scripts/apply-llama-patches.sh
+          bash scripts/apply-moe-patches.sh --check-absent
+          bash scripts/apply-moe-patches.sh
+          bash scripts/apply-moe-patches.sh --check
+          git -C llama.cpp add -u
+          test "$(git -C llama.cpp write-tree)" = 822f2d5e35a9a7f1fb96d2930a438952b5eabcd9
+          echo "head=$GITHUB_SHA product=$(git write-tree) submodule=$(git -C llama.cpp rev-parse HEAD) patched=$(git -C llama.cpp write-tree)"
+          python scripts/check-uwp-sources.py
+          python scripts/check-bridge-sources.py
+      - name: Read and verify pinned public runtime DLLs
+        shell: bash
+        working-directory: product
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash scripts/download-vendor-pin.sh onnxruntime.dll vendor/onnxruntime-patched/win-x64 vendor/onnxruntime-patched/SHA256SUMS
+          bash scripts/download-vendor-pin.sh onnxruntime-genai.dll vendor/onnxruntime-genai-patched/win-x64 vendor/onnxruntime-genai-patched/SHA256SUMS
+      - name: Test Reader and build Release x64 unified dev with moe_streaming=true and signing disabled
+        shell: pwsh
+        run: ./operator/recipe/build_unsigned.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: streaming-reader-unsigned-${{ github.run_id }}
+          path: |
+            result/*.msix
+            result/BUILD-RECEIPT.json
+            result/reader-tests.xml
+          if-no-files-found: error
+          retention-days: 1
+          include-hidden-files: false
