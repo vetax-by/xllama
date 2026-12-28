@@ -1,0 +1,2451 @@
+diff --git a/.github/actions/build-uwp-package/action.yml b/.github/actions/build-uwp-package/action.yml
+index 461aff7..8a15b69 100644
+--- a/.github/actions/build-uwp-package/action.yml
++++ b/.github/actions/build-uwp-package/action.yml
+@@ -4,6 +4,10 @@
+ name: build-uwp-package
+ description: Restore deps, optional patched ORT/GenAI, run build-uwp.ps1, upload MSIX
+ inputs:
++  moe_streaming:
++    description: "Opt in to the CPU Reader (unified dev only)"
++    required: false
++    default: "false"
+   variant:
+     description: "ort | llamacpp | unified"
+     required: true
+@@ -32,9 +36,18 @@ runs:
+     - name: Checkout llama.cpp submodule + apply AppContainer guards
+       if: inputs.variant == 'llamacpp' || inputs.variant == 'unified'
+       shell: bash
++      env:
++        MOE_STREAMING: ${{ inputs.moe_streaming }}
+       run: |
++        set -euo pipefail
+         git submodule update --init --depth 1 llama.cpp
+         bash scripts/apply-llama-patches.sh
++        if [[ "$MOE_STREAMING" == true ]]; then
++          bash scripts/apply-moe-patches.sh
++          bash scripts/apply-moe-patches.sh --check
++        else
++          bash scripts/apply-moe-patches.sh --check-absent
++        fi
+         python scripts/check-uwp-sources.py
+ 
+     - name: Restore NuGet packages
+@@ -154,8 +167,12 @@ runs:
+       # (build-uwp.yml store job). This step does not put them on argv or log
+       # them. compile_only never injects identity.
+       shell: pwsh
++      env:
++        MOE_STREAMING: ${{ inputs.moe_streaming }}
+       run: |
++        if ($env:MOE_STREAMING -cnotin @("true","false")) { throw "Invalid moe_streaming" }
+         $buildArgs = @{
++          MoeStreaming = ($env:MOE_STREAMING -ceq "true")
+           Configuration = 'Release'
+           Platform      = 'x64'
+           Backend       = $('${{ inputs.variant }}' -eq 'unified' ? 'unified' : '${{ inputs.variant }}')
+diff --git a/.github/workflows/build-uwp.yml b/.github/workflows/build-uwp.yml
+index 7dcde87..e9d401a 100644
+--- a/.github/workflows/build-uwp.yml
++++ b/.github/workflows/build-uwp.yml
+@@ -9,6 +9,11 @@ on:
+   # Artifact: xllama-appx-store. SSOT: docs/release-readiness.md
+   workflow_dispatch:
+     inputs:
++      moe_streaming:
++        description: "Enable CPU MoE candidate in the unified dev package only"
++        type: boolean
++        required: false
++        default: false
+       store_sku:
+         description: "Also build Store SKU (XLLAMA_STORE_SKU, artifact xllama-appx-store)"
+         type: boolean
+@@ -86,6 +91,7 @@ jobs:
+           variant: ${{ matrix.variant }}
+           patched: ${{ matrix.patched }}
+           store_sku: "false"
++          moe_streaming: ${{ github.event_name == 'workflow_dispatch' && inputs.moe_streaming && matrix.variant == 'unified' && 'true' || 'false' }}
+           artifact: ${{ matrix.artifact }}
+           build_revision: ${{ github.run_number }}
+ 
+diff --git a/include/xllama/moe_expert_stream.h b/include/xllama/moe_expert_stream.h
+index cb074bd..7df5aa3 100644
+--- a/include/xllama/moe_expert_stream.h
++++ b/include/xllama/moe_expert_stream.h
+@@ -15,6 +15,7 @@
+ #include "xllama/moe_expert_cache.h"
+ 
+ #include <atomic>
++#include <cstdio>
+ #include <cstddef>
+ #include <memory>
+ #include <string>
+@@ -23,7 +24,12 @@ namespace xllama {
+ 
+ struct MoeExpertStreamOptions {
+     size_t slots = 2;        // cache slots, each as large as the largest routed expert
++
+     size_t budget_bytes = 0; // refuse when the cache needs more; 0 admits the slots as given
++    FILE* held = nullptr; // optional borrowed source, caller retains ownership
++    bool defer_cache = false;
++    std::shared_ptr<MoeExpertReader> verified_reader;
++    uint64_t verified_bytes = 0;
+ };
+ 
+ struct MoeExpertStreamPlan {
+@@ -60,6 +66,7 @@ class MoeExpertStream {
+     // After llama_model_load_from_file: throws unless every routed tensor of the
+     // GGUF was allocated in the expert-stream buffer with its file shape and type.
+     void check_bound() const;
++    void activate_cache();
+ 
+     // A set flag makes the next expert read fail as cancelled.
+     void set_stop(const std::atomic_bool* stop) noexcept;
+@@ -68,6 +75,9 @@ class MoeExpertStream {
+     const std::string& error() const noexcept;
+     const MoeCacheCounters& counters() const noexcept;
+ 
++    uint64_t acquisitions() const noexcept;
++    uint64_t releases() const noexcept;
++
+     struct Impl; // opaque; public only for the ggml provider callbacks
+ 
+   private:
+diff --git a/include/xllama/session.h b/include/xllama/session.h
+index d43c37b..dd71f7c 100644
+--- a/include/xllama/session.h
++++ b/include/xllama/session.h
+@@ -29,6 +29,9 @@ namespace xllama {
+ // builds ignore this field.
+ enum class Backend { Auto, OrtGenAI, LlamaCpp };
+ 
++#ifdef XLLAMA_UWP_READER
++namespace uwp { struct Ticket; inline thread_local Ticket* active_ticket=nullptr; }
++#endif
+ struct SessionParams {
+     std::string model_path;   // same semantics as InferenceParams::model_path
+     int n_ctx = kDefaultNCtx; // one home, inference_params.h (#171)
+@@ -81,6 +84,9 @@ struct SessionParams {
+     // catalogue role (routing_policy.h role_is_rerank) decides instead.
+     // llama.cpp only; ORT sessions ignore it.
+     bool rerank = false;
++#ifdef XLLAMA_UWP_READER
++    std::shared_ptr<uwp::Ticket> ticket;
++#endif
+ };
+ 
+ struct GenerateParams {
+diff --git a/include/xllama/session_hub.h b/include/xllama/session_hub.h
+index c84eb4b..f40f6ad 100644
+--- a/include/xllama/session_hub.h
++++ b/include/xllama/session_hub.h
+@@ -38,6 +38,7 @@
+ #include "xllama/session_spec.h" // same_load
+ 
+ #include <atomic>
++#include <thread>
+ #include <cstdint>
+ #include <memory>
+ #include <mutex>
+@@ -75,6 +76,12 @@ inline bool release_switched_away(bool has_session, const std::string& resident,
+ }
+ 
+ struct SessionHub {
++#ifdef XLLAMA_UWP_READER
++    std::thread::id stream_thread{};
++    // Sticky across reset_locked and changes of model. Only the drained owner
++    // may clear this latch for an explicit recovery request.
++    bool blocked = false;
++#endif
+     std::mutex mtx;
+     std::unique_ptr<Session> session; // guarded by mtx
+     std::string model;                // model id loaded into `session`; guarded by mtx
+@@ -104,6 +111,14 @@ struct SessionHub {
+         // GPU-layer split is a different model in RAM, so it reloads like a
+         // model switch. Matching the id alone let the first surface's load
+         // win (audit F03: the API reused or skipped the GUI's LoRA).
++#ifdef XLLAMA_UWP_READER
++        if (blocked || (stream_thread != std::thread::id{} &&
++                        stream_thread != std::this_thread::get_id()) ||
++            (sp.ticket && stream_thread != std::this_thread::get_id())) {
++            if (err) *err = "explicit recovery required";
++            return nullptr;
++        }
++#endif
+         if (Session* resident = reusable_locked(model_id, sp)) {
+             residency.used(owner);
+             return resident;
+@@ -113,8 +128,12 @@ struct SessionHub {
+         residency.released();
+         ++generation;
+         auto s = Session::create(sp, err);
+-        if (!s)
++        if (!s) {
++#ifdef XLLAMA_UWP_READER
++            if(sp.ticket) blocked=true;
++#endif
+             return nullptr;
++        }
+         session = std::move(s);
+         model = model_id;
+         params = sp;
+@@ -126,6 +145,10 @@ struct SessionHub {
+     // Under mtx: the resident session if |model_id| with |sp| may reuse it, else
+     // null. The one reuse decision, for ensure_locked and the GUI's fast path.
+     Session* reusable_locked(const std::string& model_id, const SessionParams& sp) const {
++#ifdef XLLAMA_UWP_READER
++        if (blocked || (stream_thread != std::thread::id{} &&
++                        stream_thread != std::this_thread::get_id())) return nullptr;
++#endif
+         if (session && model == model_id && reusable_load(params, sp, session->usable()))
+             return session.get();
+         return nullptr;
+@@ -146,6 +169,11 @@ struct SessionHub {
+ 
+     // Under mtx: drop the resident session (e.g. to free RAM on demand).
+     void reset_locked() {
++#ifdef XLLAMA_UWP_READER
++        if (stream_thread != std::thread::id{} &&
++            stream_thread != std::this_thread::get_id()) return;
++        params.ticket.reset();
++#endif
+         residency.released();
+         if (session) {
+             session.reset();
+diff --git a/include/xllama/session_spec.h b/include/xllama/session_spec.h
+index be7bb99..6d4ed0b 100644
+--- a/include/xllama/session_spec.h
++++ b/include/xllama/session_spec.h
+@@ -77,6 +77,11 @@ inline SessionParams resolve_session_params(const std::string& model, const Cata
+ // Two parameter sets load the same thing into RAM. Sampling is per generate and
+ // threads/batch are tuning knobs, so neither is part of the load identity.
+ inline bool same_load(const SessionParams& a, const SessionParams& b) {
++#ifdef XLLAMA_UWP_READER
++    if (a.ticket != b.ticket || (a.ticket &&
++          (a.n_threads != b.n_threads || a.n_batch != b.n_batch || a.n_ubatch != b.n_ubatch ||
++           a.prompt_lookup != b.prompt_lookup || a.rerank != b.rerank))) return false;
++#endif
+     return a.model_path == b.model_path && a.backend == b.backend && a.n_ctx == b.n_ctx &&
+            a.n_gpu_layers == b.n_gpu_layers && a.lora_path == b.lora_path &&
+            a.lora_scale == b.lora_scale && a.kv_q8 == b.kv_q8 &&
+diff --git a/scripts/apply-moe-patches.sh b/scripts/apply-moe-patches.sh
+index ea11d66..8730882 100755
+--- a/scripts/apply-moe-patches.sh
++++ b/scripts/apply-moe-patches.sh
+@@ -3,8 +3,8 @@
+ #
+ # The optional CPU expert-streaming build (XLLAMA_ENABLE_MOE_STREAMING, #480)
+ # compiles llama.cpp with patches/moe/*.patch on top of the ordinary series
+-# (patches/0*-*.patch, scripts/apply-llama-patches.sh). The ordinary build and
+-# both UWP variants never apply them: CMake refuses an ordinary configure while
++# (patches/0*-*.patch, scripts/apply-llama-patches.sh). For UWP, apply only with
++# XllamaMoeStreaming=true. For Linux, CMake refuses an ordinary configure while
+ # one is applied, and refuses a streaming configure while one is missing.
+ #
+ # The base must be exact: the submodule at the commit the superproject records,
+diff --git a/scripts/build-uwp.ps1 b/scripts/build-uwp.ps1
+index 5be7da7..51e12c9 100644
+--- a/scripts/build-uwp.ps1
++++ b/scripts/build-uwp.ps1
+@@ -46,6 +46,7 @@ param(
+     # AppxManifest.store.xml (internetClient only). Dev Mode remains the default.
+     # Identity is injected from the environment (see docs/release-readiness.md).
+     # The package is unsigned: the test cert cannot sign a Store publisher.
++    [switch]$MoeStreaming  = $false,
+     [switch]$StoreSku       = $false,
+     # Compile the Store SKU against the committed placeholder manifest. No
+     # identity injection, no MSIX, no secrets. Used by the store-compile CI job.
+@@ -60,6 +61,19 @@ param(
+ $ErrorActionPreference = "Stop"
+ 
+ $RepoRoot = Split-Path $PSScriptRoot -Parent
++if ($MoeStreaming -and ($Backend -ne "unified" -or $StoreSku -or $Platform -ne "x64")) {
++    throw "CPU MoE requires unified x64 dev"
++}
++if ($Backend -ne "ort") {
++    $checkMode = if ($MoeStreaming) { "--check" } else { "--check-absent" }
++    $gitRoot = Split-Path (Split-Path (Get-Command git.exe).Source -Parent) -Parent
++    $gitBash = Join-Path $gitRoot "bin\bash.exe"
++    Push-Location $RepoRoot
++    try {
++        & $gitBash scripts/apply-moe-patches.sh $checkMode
++        if ($LASTEXITCODE -ne 0) { throw "llama.cpp patches do not match stream selection" }
++    } finally { Pop-Location }
++}
+ $SlnPath  = Join-Path $RepoRoot "uwp\xllama.sln"
+ $PfxPath  = Join-Path $RepoRoot "uwp\xllama-test.pfx"
+ $CerPath  = Join-Path $RepoRoot "uwp\xllama-test.cer"
+@@ -281,6 +295,9 @@ if ($CompilerCache) {
+     $CacheArgs = @("/p:XllamaCompilerCache=$CompilerCache")
+ }
+ 
++$streamChoice = $MoeStreaming.IsPresent.ToString().ToLowerInvariant()
++$CacheArgs += "/p:XllamaMoeStreaming=$streamChoice"
++$CacheArgs += "/p:XllamaExpectedStream=$streamChoice"
+ $MsBuildArgs = @(
+     $SlnPath,
+     "/p:Configuration=$Configuration",
+diff --git a/scripts/check-bridge-sources.py b/scripts/check-bridge-sources.py
+index c0b6c5e..026c3c5 100755
+--- a/scripts/check-bridge-sources.py
++++ b/scripts/check-bridge-sources.py
+@@ -6,8 +6,8 @@ uwp/xllama.vcxproj (MSVC). A bridge source added to one and forgotten in the
+ other only fails on the platform that misses it. Every src/bridge/*.cpp must
+ be in CMakeLists.txt and in the vcxproj, except the documented exclusions.
+ 
+---not-in-uwp prints the names of NOT_IN_UWP, one per line, so that
+-check-win-syntax.sh leaves out the sources no Windows build compiles.
++--not-in-default-uwp includes the opt-in stream sources so that
++check-win-syntax.sh leaves out sources requiring optional patches.
+ """
+ from pathlib import Path
+ import re
+@@ -20,10 +20,12 @@ MSBUILD = "{http://schemas.microsoft.com/developer/msbuild/2003}"
+ # Sources that one build deliberately omits, with the reason.
+ NOT_IN_UWP = {
+     "cli.cpp": "Linux CLI argument parsing; the UWP app has no command line",
+-    "moe_expert_stream.cpp": "optional host CPU expert streaming (#480); needs patches/moe/, "
+-    "which no UWP variant applies; the console stage is #481",
+ }
+-NOT_IN_CMAKE = {}
++NOT_IN_CMAKE = {
++    "uwp/windows_held_reader.cpp": "UWP SDK and AppContainer handles",
++    "uwp/stream_owner.cpp": "optional UWP coordinator",
++}
++OPTIONAL_STREAM = set(NOT_IN_CMAKE) | {"moe_expert_stream.cpp"}
+ 
+ 
+ def cmake_sources(text):
+@@ -35,7 +37,7 @@ def vcxproj_sources(path):
+     for entry in ET.parse(path).iter(MSBUILD + "ClCompile"):
+         include = entry.get("Include", "").replace("\\", "/")
+         if include.startswith("../src/bridge/"):
+-            found.add(include.rsplit("/", 1)[1])
++            found.add(include[len("../src/bridge/"):])
+     return found
+ 
+ 
+@@ -43,7 +45,11 @@ def main():
+     if sys.argv[1:] == ["--not-in-uwp"]:
+         print("\n".join(sorted(NOT_IN_UWP)))
+         return 0
+-    on_disk = {p.name for p in (ROOT / "src" / "bridge").glob("*.cpp")}
++    if sys.argv[1:] == ["--not-in-default-uwp"]:
++        print("\n".join(sorted(set(NOT_IN_UWP) | OPTIONAL_STREAM)))
++        return 0
++    bridge = ROOT / "src" / "bridge"
++    on_disk = {p.relative_to(bridge).as_posix() for p in bridge.rglob("*.cpp")}
+     cmake = cmake_sources((ROOT / "CMakeLists.txt").read_text(encoding="utf-8"))
+     uwp = vcxproj_sources(ROOT / "uwp" / "xllama.vcxproj")
+     errors = []
+diff --git a/scripts/check-coherence.py b/scripts/check-coherence.py
+index 0d8de05..8e884fc 100644
+--- a/scripts/check-coherence.py
++++ b/scripts/check-coherence.py
+@@ -1785,9 +1785,6 @@ def check_bridge_sources(err, good, root: Path = ROOT):
+     # here rather than in someone's memory.
+     host_only = {
+         "cli.cpp",  # xllama-cli argument parsing; the app has no command line
+-        # Optional CPU expert streaming (#480): needs patches/moe/, which no UWP
+-        # variant applies; the console stage is #481.
+-        "moe_expert_stream.cpp",
+     }
+     cmake_srcs = set(
+         re.findall(
+diff --git a/scripts/check-win-syntax.sh b/scripts/check-win-syntax.sh
+index eb1a76e..725491d 100755
+--- a/scripts/check-win-syntax.sh
++++ b/scripts/check-win-syntax.sh
+@@ -5,7 +5,7 @@
+ #
+ # Not a build: no linking, no uwp/ (C++/WinRT + XAML need the full UWP
+ # toolchain), and MSVC remains the reference compiler. Default file set: every
+-# src/bridge/*.cpp that has a `_WIN32` branch, except the ones no Windows build
++# src/bridge/*.cpp that has a `_WIN32` branch, except the ones no default Windows build
+ # compiles (NOT_IN_UWP in scripts/check-bridge-sources.py), and the Windows-only
+ # test harnesses under tests/windows/. CI runs it in .github/workflows/win-syntax.yml.
+ #
+@@ -38,7 +38,7 @@ command -v "$CLANG_CL" >/dev/null || {
+ }
+ 
+ if [[ $# -eq 0 ]]; then
+-	not_in_uwp=$(python3 "$ROOT/scripts/check-bridge-sources.py" --not-in-uwp | sed 's|^|src/bridge/|')
++	not_in_uwp=$(python3 "$ROOT/scripts/check-bridge-sources.py" --not-in-default-uwp | sed 's|^|src/bridge/|')
+ 	mapfile -t files < <(cd "$ROOT" && {
+ 		grep -l '_WIN32' src/bridge/*.cpp | grep -vxF -e "${not_in_uwp:-src/bridge/}"
+ 		ls tests/windows/*/*.cpp
+diff --git a/src/bridge/decode_loop.h b/src/bridge/decode_loop.h
+index 0bd4f8a..0d838e6 100644
+--- a/src/bridge/decode_loop.h
++++ b/src/bridge/decode_loop.h
+@@ -4,6 +4,9 @@
+ // place. Needs llama.h, so it stays out of the public include/ tree.
+ #pragma once
+ 
++#ifdef XLLAMA_UWP_READER
++#include "uwp/stream_owner.h"
++#endif
+ #include "llama.h"
+ #include "llama_transfer.h"
+ #include "xllama/chat_prompt.h" // apply_stop_sequences
+@@ -153,6 +156,9 @@ struct DecodeLoopParams {
+     // exactly n_predict tokens. Two backends whose arithmetic differs (CPU q8
+     // activations vs d3d12 f32) reach EOG at different points, and a decode
+     // tok/s over a handful of tokens is noise (D2b). Default off.
++#ifdef XLLAMA_UWP_READER
++    uwp::Ticket* ticket = nullptr;
++#endif
+     bool ignore_eog = false;
+ 
+     // Optional stall watchdog / decode-progress logger. Shared with prefill.
+@@ -433,6 +439,31 @@ inline bool trim_verify_tail(llama_memory_t mem, llama_pos pos_before, int n_kee
+ // Classic single-token step. Returns false to stop the outer loop.
+ inline bool classic_step(const DecodeLoopParams& p, llama_token token, std::string& output_text,
+                          DecodeLoopResult& out, bool observe = true) {
++#ifdef XLLAMA_UWP_READER
++    if (p.ticket) {
++        int rc;
++        {
++            ScopedPrefillAbort scope(p.ctx,p.watchdog);
++            rc=decode_one(p.ctx,token);
++            if(!p.watchdog) llama_synchronize(p.ctx);
++        }
++        if(rc) { out.fail_decode(rc); return false; }
++        if(!p.ticket->admit_token(p.watchdog && p.watchdog->aborted())) {
++            out.termination=DecodeTermination::Cancelled;
++            return false;
++        }
++        if(!out.n_generated)
++            out.first_token_ms=std::chrono::duration<double,std::milli>(
++                std::chrono::steady_clock::now()-p.decode_start).count();
++        out.count_token();
++        accept_token(p,token);
++        if(emit_token(p,token,output_text,observe)){
++            out.termination=DecodeTermination::StopSequence;
++            return false;
++        }
++        return true;
++    }
++#endif
+     // Counted and stamped before emit_token: a slow on_token callback lands
+     // inside the next gap on every commit path, never inside this one.
+     out.count_token(); // exposed to the caller before the KV write
+@@ -534,7 +565,11 @@ inline DecodeLoopResult decode_loop(const DecodeLoopParams& p, std::string& outp
+     };
+ 
+     auto stamp_first = [&]() {
++#ifdef XLLAMA_UWP_READER
++        if (!p.ticket && out.n_generated == 0 && out.first_token_ms == 0.0 &&
++#else
+         if (out.n_generated == 0 && out.first_token_ms == 0.0 &&
++#endif
+             p.decode_start != std::chrono::steady_clock::time_point{}) {
+             out.first_token_ms = std::chrono::duration<double, std::milli>(
+                                      std::chrono::steady_clock::now() - p.decode_start)
+diff --git a/src/bridge/llama_gpu.h b/src/bridge/llama_gpu.h
+index a770390..175e557 100644
+--- a/src/bridge/llama_gpu.h
++++ b/src/bridge/llama_gpu.h
+@@ -101,11 +101,11 @@ inline bool gguf_embedding_info(const std::string& path, ggml_type* embd_type, b
+ 
+ // The model's trained context (`<arch>.context_length`), read from the GGUF
+ // header only. 0 when the header or the key cannot be read.
+-inline int gguf_context_length(const std::string& path) {
++inline int gguf_context_length(const std::string& path,FILE* held=nullptr) {
+     gguf_init_params gp = {};
+     gp.no_alloc = true;
+     gp.ctx = nullptr;
+-    gguf_context* g = gguf_init_from_file(path.c_str(), gp);
++    gguf_context* g = held ? gguf_init_from_file_ptr(held,gp) : gguf_init_from_file(path.c_str(), gp);
+     if (!g)
+         return 0;
+     int n = 0;
+@@ -368,24 +368,31 @@ class D3d12PhaseMeter {
+ inline std::optional<SessionMemory> estimate_session_memory(const std::string& path,
+                                                             const llama_model_params& mparams,
+                                                             const llama_context_params& cparams,
+-                                                            bool weights_resident = false) {
++                                                            bool weights_resident = false, FILE* held=nullptr, ggml_backend_buffer_type_t streamed=nullptr, uint64_t routed=0) {
+     llama_model_params dry = mparams;
+     dry.no_alloc = true;
+     dry.load_mode = LLAMA_LOAD_MODE_NONE;
+-    LlamaModelPtr model(gguf_load_checked(path.c_str(), dry));
++    LlamaModelPtr model(gguf_load_checked(path.c_str(), dry,held));
+     if (!model)
+         return std::nullopt;
+     LlamaContextPtr ctx(llama_init_from_model(model.get(), cparams));
+     if (!ctx)
+         return std::nullopt;
+     SessionMemoryEstimate estimate(weights_resident);
++    size_t skipped=0;
+     for (const auto& [buft, mb] : llama_get_memory_breakdown(ctx.get())) {
++        if(streamed && buft==streamed) {
++            if(mb.context || mb.compute || skipped) return std::nullopt;
++            skipped=mb.model;
++            continue;
++        }
+         const ggml_backend_dev_t dev = ggml_backend_buft_get_device(buft);
+         const enum ggml_backend_dev_type type =
+             dev ? ggml_backend_dev_type(dev) : GGML_BACKEND_DEVICE_TYPE_CPU;
+         add_gguf_buffer_memory(estimate, type, ggml_backend_buft_is_host(buft), mb.model,
+                                mb.context, mb.compute);
+     }
++    if(streamed && skipped<routed) return std::nullopt;
+     return estimate.charges();
+ }
+ 
+diff --git a/src/bridge/llama_transfer.h b/src/bridge/llama_transfer.h
+index ebe45d3..cea55e4 100644
+--- a/src/bridge/llama_transfer.h
++++ b/src/bridge/llama_transfer.h
+@@ -7,9 +7,9 @@
+ 
+ namespace xllama {
+ 
+-inline llama_model* gguf_load_checked(const char* path, llama_model_params params) {
++inline llama_model* gguf_load_checked(const char* path, llama_model_params params, FILE* held=nullptr) {
+     GgmlTransferCheck transfers;
+-    auto* model = llama_model_load_from_file(path, params);
++    auto* model = held ? llama_model_load_from_file_ptr(held,params) : llama_model_load_from_file(path, params);
+     if (model && transfers.failed()) {
+         llama_model_free(model);
+         return nullptr;
+diff --git a/src/bridge/moe_expert_stream.cpp b/src/bridge/moe_expert_stream.cpp
+index 998f55a..912de9d 100644
+--- a/src/bridge/moe_expert_stream.cpp
++++ b/src/bridge/moe_expert_stream.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include "xllama/moe_expert_stream.h"
+ 
++
+ #include "ggml-cpu.h"
+ #include "gguf.h"
+ #include "xllama/moe_streaming.h"
+@@ -17,22 +18,20 @@
+ #include <utility>
+ #include <vector>
+ 
+-#ifdef _WIN32
+-    #error "MoE expert streaming has no Windows reader yet; the console stage is #481"
+-#endif
++#ifndef _WIN32
+ #include <fcntl.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
++#endif
+ 
+ namespace xllama {
+-
+ namespace {
+-
++#ifndef _WIN32
+ // Holds one open file for the stream's lifetime (MoeExpertReader contract).
+ class PosixReader final : public MoeExpertReader {
+   public:
+-    explicit PosixReader(const std::string& path)
+-        : fd_(::open(path.c_str(), O_RDONLY | O_CLOEXEC)) {
++    explicit PosixReader(const std::string& path,FILE* held)
++        : fd_(held ? fcntl(fileno(held),F_DUPFD_CLOEXEC,0) : ::open(path.c_str(), O_RDONLY | O_CLOEXEC)) {
+         if (fd_ < 0)
+             throw std::runtime_error("cannot open " + path + ": " + std::strerror(errno));
+         struct stat st{};
+@@ -78,6 +77,7 @@ class PosixReader final : public MoeExpertReader {
+     uint64_t bytes_ = 0;
+ };
+ 
++#endif
+ const char* role_base(MoeRole role) {
+     switch (role) {
+     case MoeRole::gate_exps:
+@@ -113,12 +113,15 @@ struct Routed {
+ } // namespace
+ 
+ struct MoeExpertStream::Impl {
+-    PosixReader reader;
++    std::shared_ptr<MoeExpertReader> reader;
++    uint64_t file_bytes=0;
+     MoeExpertStreamPlan plan;
+     std::vector<Routed> routed;
+     std::unordered_map<std::string, size_t> by_name;
+     std::unordered_map<const ggml_tensor*, size_t> by_tensor;
+     std::unique_ptr<MoeExpertCache> cache;
++    size_t slots=0;
++    uint64_t acquisitions=0, releases=0;
+     MoeExpertCache::Lease lease;
+     const std::atomic_bool* stop = nullptr;
+     std::string error;
+@@ -126,7 +129,7 @@ struct MoeExpertStream::Impl {
+     llama_model_tensor_buft_override overrides[2]{};
+     ggml_backend_buffer_type_t buft = nullptr;
+ 
+-    explicit Impl(const std::string& path) : reader(path) {}
++
+     ~Impl() {
+         lease.reset();
+         cache.reset();
+@@ -164,7 +167,9 @@ struct MoeExpertStream::Impl {
+                 throw std::logic_error(std::string("unbound expert tensor ") + ggml_get_name(t));
+             if (expert < 0)
+                 throw std::out_of_range("negative expert id");
++            if (!cache) throw std::logic_error("inactive cache");
+             lease = cache->acquire(it->second, static_cast<uint64_t>(expert), stop);
++            ++acquisitions;
+             return lease.data();
+         } catch (const std::exception& e) {
+             error = std::string(ggml_get_name(t)) + " expert " + std::to_string(expert) + ": " +
+@@ -174,6 +179,7 @@ struct MoeExpertStream::Impl {
+     }
+ 
+     void release() noexcept {
++        if (lease.data()) ++releases;
+         lease.reset();
+     }
+ };
+@@ -192,10 +198,24 @@ void cb_release(void* ctx, const ggml_tensor*, int64_t) {
+ 
+ std::unique_ptr<MoeExpertStream> MoeExpertStream::open(const std::string& gguf_path,
+                                                        const MoeExpertStreamOptions& options) {
+-    auto impl = std::make_unique<Impl>(gguf_path);
++    auto impl = std::make_unique<Impl>();
++    if (options.verified_reader) {
++        if (!options.held || !options.verified_bytes)
++            throw std::invalid_argument("missing held file");
++        impl->reader = options.verified_reader;
++        impl->file_bytes = options.verified_bytes;
++    } else {
++#ifdef _WIN32
++        throw std::invalid_argument("Windows requires a verified reader");
++#else
++        auto reader = std::make_shared<PosixReader>(gguf_path, options.held);
++        impl->file_bytes = reader->bytes();
++        impl->reader = std::move(reader);
++#endif
++    }
+     ggml_context* meta_raw = nullptr;
+     std::unique_ptr<gguf_context, GgufDeleter> gguf(
+-        gguf_init_from_file(gguf_path.c_str(), {true, &meta_raw}));
++        options.held ? gguf_init_from_file_ptr(options.held,{true,&meta_raw}) : gguf_init_from_file(gguf_path.c_str(), {true, &meta_raw}));
+     std::unique_ptr<ggml_context, GgmlDeleter> meta(meta_raw);
+     if (!gguf || !meta)
+         throw std::runtime_error("cannot read the GGUF header of " + gguf_path);
+@@ -233,6 +253,11 @@ std::unique_ptr<MoeExpertStream> MoeExpertStream::open(const std::string& gguf_p
+         if (t->ne[3] != 1 || t->ne[2] < 1 || !ggml_is_contiguous(t) ||
+             static_cast<uint64_t>(t->nb[2]) * static_cast<uint64_t>(t->ne[2]) != ggml_nbytes(t))
+             throw std::runtime_error("expert tensor " + name + " is not packed expert-major");
++        const auto offset = gguf_get_tensor_offset(gguf.get(), i);
++        if (data_offset > impl->file_bytes || offset > impl->file_bytes - data_offset ||
++            ggml_nbytes(t) > impl->file_bytes - data_offset - offset ||
++            ggml_nbytes(t) > UINT64_MAX - impl->plan.routed_bytes)
++            throw std::out_of_range("routed extent outside held file");
+         Routed r;
+         r.name = name;
+         r.descriptor = {*role,
+@@ -261,10 +286,7 @@ std::unique_ptr<MoeExpertStream> MoeExpertStream::open(const std::string& gguf_p
+         throw std::runtime_error("the expert cache needs " + std::to_string(need) +
+                                  " bytes, above the budget of " +
+                                  std::to_string(options.budget_bytes));
+-    // The cache validates every extent against the file and allocates its arena here.
+-    impl->cache =
+-        std::make_unique<MoeExpertCache>(impl->reader, impl->reader.bytes(), descriptors.data(),
+-                                         descriptors.size(), options.slots, slot_bytes, need);
++    impl->slots=options.slots;
+ 
+     impl->plan.arch = arch;
+     impl->plan.routed_tensors = impl->routed.size();
+@@ -280,7 +302,18 @@ std::unique_ptr<MoeExpertStream> MoeExpertStream::open(const std::string& gguf_p
+     impl->buft = ggml_backend_cpu_expert_stream_buffer_type_new(&provider);
+     impl->overrides[0] = {impl->pattern.c_str(), impl->buft};
+     impl->overrides[1] = {nullptr, nullptr};
+-    return std::unique_ptr<MoeExpertStream>(new MoeExpertStream(std::move(impl)));
++    auto result=std::unique_ptr<MoeExpertStream>(new MoeExpertStream(std::move(impl)));
++    if (!options.defer_cache) result->activate_cache();
++    return result;
++}
++
++void MoeExpertStream::activate_cache() {
++    if(impl_->cache) throw std::logic_error("cache already active");
++    std::vector<MoeExpertTensor> descriptors;
++    for (const auto& r : impl_->routed) descriptors.push_back(r.descriptor);
++    impl_->cache=std::make_unique<MoeExpertCache>(
++        *impl_->reader,impl_->file_bytes,descriptors.data(),descriptors.size(),
++        impl_->slots,impl_->plan.slot_bytes,impl_->plan.cache_bytes);
+ }
+ 
+ MoeExpertStream::MoeExpertStream(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+@@ -315,8 +348,12 @@ const std::string& MoeExpertStream::error() const noexcept {
+     return impl_->error;
+ }
+ 
++uint64_t MoeExpertStream::acquisitions() const noexcept { return impl_->acquisitions; }
++uint64_t MoeExpertStream::releases() const noexcept { return impl_->releases; }
++
+ const MoeCacheCounters& MoeExpertStream::counters() const noexcept {
+-    return impl_->cache->counters();
++    static const MoeCacheCounters empty{};
++    return impl_->cache ? impl_->cache->counters() : empty;
+ }
+ 
+ } // namespace xllama
+diff --git a/src/bridge/session.cpp b/src/bridge/session.cpp
+index 8001ade..751f94e 100644
+--- a/src/bridge/session.cpp
++++ b/src/bridge/session.cpp
+@@ -66,6 +66,12 @@ Backend Session::backend_for(const SessionParams& sp) {
+ 
+ std::optional<SessionMemory> Session::estimate_memory(const SessionParams& sp, std::string* err) {
+ #if defined(XLLAMA_USE_LLAMA)
++#ifdef XLLAMA_UWP_READER
++    if(sp.ticket) {
++        if(err) *err="stream estimate requires held source";
++        return std::nullopt;
++    }
++#endif
+     if (backend_for(sp) == Backend::LlamaCpp)
+         return detail::estimate_llama(sp, err);
+ #endif
+@@ -75,6 +81,13 @@ std::optional<SessionMemory> Session::estimate_memory(const SessionParams& sp, s
+ }
+ 
+ std::unique_ptr<Session> Session::create(const SessionParams& sp, std::string* err) {
++#ifdef XLLAMA_UWP_READER
++    if (sp.ticket && (sp.backend != Backend::LlamaCpp ||
++                      uwp::active_ticket != sp.ticket.get())) {
++        if(err) *err="stream requires coordinator";
++        return nullptr;
++    }
++#endif
+ #if defined(XLLAMA_USE_ORT) && defined(XLLAMA_USE_LLAMA)
+     return backend_for(sp) == Backend::LlamaCpp ? detail::create_llama(sp, err)
+                                                 : detail::create_ort(sp, err);
+diff --git a/src/bridge/session_llama.cpp b/src/bridge/session_llama.cpp
+index cde0d19..0bfc583 100644
+--- a/src/bridge/session_llama.cpp
++++ b/src/bridge/session_llama.cpp
+@@ -28,6 +28,12 @@
+ #include <optional>
+ #include <string>
+ 
++#ifdef XLLAMA_UWP_READER
++#include "uwp/held_stream.h"
++#ifdef XLLAMA_UWP
++#include <winrt/Windows.System.h>
++#endif
++#endif
+ #include "session_backend.h"
+ 
+ // ---------------------------------------------------------------------------
+@@ -100,6 +106,9 @@ class LlamaSession final : public Session {
+     static constexpr llama_state_seq_flags kPartialState = LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY;
+ 
+   public:
++#ifdef XLLAMA_UWP_READER
++    std::unique_ptr<uwp::Held> held; // released last
++#endif
+     LlamaModelPtr m_model;
+     LlamaAdapterLoraPtr m_adapter; // optional runtime LoRA (freed before model)
+     float m_lora_scale = 1.0f;
+@@ -240,6 +249,9 @@ class LlamaSession final : public Session {
+             llama_context_params cparams =
+                 make_context_params(m_n_ctx, m_n_threads, m_n_batch, m_n_ubatch, m_gpu_layers,
+                                     m_kv_q8, m_prompt_lookup, for_embedding, m_rerank);
++#ifdef XLLAMA_UWP_READER
++            if (held) cparams.flash_attn_type=LLAMA_FLASH_ATTN_TYPE_DISABLED;
++#endif
+             if (m_resident_flash_kv && !for_embedding) {
+                 cparams.offload_kqv = true;
+                 const auto need = estimate_session_memory(m_model_path, m_mparams, cparams,
+@@ -400,7 +412,22 @@ class LlamaSession final : public Session {
+             return res;
+         }
+         tokens.resize(static_cast<size_t>(n_tokens));
+-
++#ifdef XLLAMA_UWP_READER
++        if (held) {
++            held->verify();
++            auto& stats=held->request().metrics;
++            stats.loaded_context=res.n_ctx;
++            stats.batch=static_cast<int>(llama_n_batch(ctx));
++            stats.ubatch=static_cast<int>(llama_n_ubatch(ctx));
++            if (res.n_ctx!=m_n_ctx || stats.batch!=m_n_batch || stats.ubatch!=m_n_ubatch)
++                throw std::runtime_error("loaded context/batch mismatch");
++            if (!held->request().fit(tokens, gp.n_predict, m_n_ctx)) {
++                res.error_msg = "stream prompt and reserve exceed context or empty prompt";
++                return res;
++            }
++            invalidate_cache();
++        }
++#endif
+         if (full_prompt && static_cast<int>(tokens.size()) + 1 > m_n_ctx) {
+             // A full prompt has nothing older to evict: fit_prompt in the caller
+             // owns that. Refuse BEFORE the #170a rewind below, so a rejected
+@@ -708,6 +735,23 @@ class LlamaSession final : public Session {
+             return res;
+         };
+ 
++#ifdef XLLAMA_UWP_READER
++        if (held) {
++            auto& ticket=held->request();
++            auto& stats=ticket.metrics;
++            if(split_snapshot || n_pf!=stats.prompt_count || kv_keep ||
++               !std::equal(pf,pf+n_pf,stats.prompt_ids.begin()))
++                throw std::runtime_error("full stream prefill required");
++            n_prefilled=n_pf;
++            wd.enter_prefill(n_pf);
++            if(!uwp::chat::prefill(n_pf,stats.batch,stats.prefill,
++                [&]{return wd.aborted() || ticket.stopped ||
++                           uwp::Clock::now()>=ticket.selected.deadline;},
++                [&](int pos,int count) {
++                    return prefill_chunked(ctx,pf+pos,count,&wd,pos,&prefill_rc);
++                })) return prefill_failure();
++        } else
++#endif
+         if (split_snapshot) {
+             n_prefilled = static_cast<int>(seq_n - kv_keep);
+             wd.enter_prefill(n_prefilled);
+@@ -850,6 +894,9 @@ class LlamaSession final : public Session {
+             dlp.reasoning_budget = &budget;
+             dlp.reasoning_close = &reasoning_close;
+         }
++#ifdef XLLAMA_UWP_READER
++        if (held) dlp.ticket=&held->request();
++#endif
+         wd.enter_decode(n_predict_eff);
+         DecodeLoopResult dlr = decode_loop(dlp, res.output_text);
+         res.d3d12_decode = d3d12_meter.take("decode");
+@@ -868,6 +915,13 @@ class LlamaSession final : public Session {
+         // than the retained prefix. A partial reply can still be displayed.
+         if (!res.success || res.termination == DecodeTermination::Cancelled)
+             invalidate_cache();
++#ifdef XLLAMA_UWP_READER
++        if(held){
++            llama_synchronize(ctx);
++            held->finish(res);
++            if (!res.success) invalidate_cache();
++        }
++#endif
+         if (!res.success) {
+             log_output("[xllama] session generate: " + res.error_msg + "\n");
+             return res;
+@@ -1604,7 +1658,11 @@ struct LlamaLoadPlan {
+     llama_context_params chat_cparams; // the context ensure_ctx() will create
+ };
+ 
++#ifdef XLLAMA_UWP_READER
++std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::string* err, uwp::Held* h=nullptr) {
++#else
+ std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::string* err) {
++#endif
+     // resolve_model_path yields a FILE path on Linux (a direct .gguf) but the
+     // model DIRECTORY on UWP (catalogue layout LocalState\models\<name>\). llama
+     // loads a file, so descend into a directory and pick the single .gguf inside.
+@@ -1614,7 +1672,11 @@ std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::strin
+         lora_base = std::filesystem::path(sp.lora_path).filename().string();
+     LlamaLoadPlan plan;
+     std::string pick_err;
++#ifdef XLLAMA_UWP_READER
++    plan.path = h ? sp.model_path : first_gguf_in_dir(resolve_model_path(sp.model_path), lora_base, &pick_err);
++#else
+     plan.path = first_gguf_in_dir(resolve_model_path(sp.model_path), lora_base, &pick_err);
++#endif
+     if (plan.path.empty()) {
+         if (err)
+             *err = !pick_err.empty()
+@@ -1627,7 +1689,18 @@ std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::strin
+     plan.n_threads = sp.n_threads > 0 ? sp.n_threads : detect_threads_llama();
+     // #570: the model's trained context bounds n_ctx; memory is the
+     // admission's decision (admit_memory, below in create_llama).
++#ifdef XLLAMA_UWP_READER
++    if(h) {
++        plan.mparams.load_mode=LLAMA_LOAD_MODE_NONE;
++        plan.mparams.lazy_mode=LLAMA_LAZY_MODE_OFF;
++        plan.mparams.use_extra_bufts=false;
++        if(h->stream) plan.mparams.tensor_buft_overrides=h->stream->tensor_overrides();
++    }
++    plan.n_ctx_train = gguf_context_length(plan.path,h?h->begin():nullptr);
++    if(h && plan.n_ctx_train<sp.n_ctx) throw std::runtime_error("train context");
++#else
+     plan.n_ctx_train = gguf_context_length(plan.path);
++#endif
+     plan.n_ctx = bound_gguf_n_ctx(sp.n_ctx, plan.n_ctx_train);
+     if (plan.n_ctx < session_n_ctx(sp.n_ctx))
+         log_output("[xllama] Session: n_ctx " + std::to_string(session_n_ctx(sp.n_ctx)) +
+@@ -1637,6 +1710,9 @@ std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::strin
+     plan.chat_cparams =
+         make_context_params(plan.n_ctx, plan.n_threads, sp.n_batch, sp.n_ubatch, plan.gpu_layers,
+                             sp.kv_q8, sp.prompt_lookup, /*for_embedding=*/false, sp.rerank);
++#ifdef XLLAMA_UWP_READER
++    if(h) plan.chat_cparams.flash_attn_type=LLAMA_FLASH_ATTN_TYPE_DISABLED;
++#endif
+     plan.chat_cparams.offload_kqv |=
+         sp.resident_flash_kv && !sp.rerank && sp.lora_path.empty() && plan.gpu_layers > 0 &&
+         ggml_d3d12_flash_decode_ready() &&
+@@ -1656,7 +1732,13 @@ std::optional<SessionMemory> estimate_llama(const SessionParams& sp, std::string
+ }
+ 
+ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err) {
++#ifdef XLLAMA_UWP_READER
++    std::unique_ptr<uwp::Held> h;
++    if (sp.ticket) h=std::make_unique<uwp::Held>(sp.model_path,*sp.ticket);
++    const std::optional<LlamaLoadPlan> plan = plan_llama_load(sp, err,h.get());
++#else
+     const std::optional<LlamaLoadPlan> plan = plan_llama_load(sp, err);
++#endif
+     if (!plan)
+         return nullptr;
+     const std::string& abs_path = plan->path;
+@@ -1675,7 +1757,31 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
+     // context this session will create, against the app's memory limit and
+     // the GPU budget.
+     {
++#ifdef XLLAMA_UWP_READER
++        auto need = estimate_session_memory(abs_path, mparams, chat_cparams,false,
++            h?h->begin():nullptr,h&&h->stream?h->stream->buffer_type():nullptr,
++            h&&h->stream?h->stream->plan().routed_bytes:0);
++        if(h) {
++            if (!need || need->host_mb()>65536 || !app_memory_limit_mb())
++                throw std::runtime_error("stream memory estimate/limit unavailable");
++            // Staging is already live in working_set_mb. The cache is deferred.
++            if(h->stream) need->host_model_mb+=(h->stream->plan().cache_bytes+1048575)/1048576;
++            h->request().metrics.estimate_mb=need->host_mb();
++            h->request().metrics.limit_mb=app_memory_limit_mb();
++#ifdef XLLAMA_UWP
++            using Quota=winrt::Windows::System::MemoryManager;
++            const uint64_t limit=Quota::AppMemoryUsageLimit(), used=Quota::AppMemoryUsage();
++            auto& m=h->request().metrics;
++            m.admission_limit=limit;
++            m.admission_usage=used;
++            if(!used || limit<=used ||
++               (limit-used)/1048576 < need->host_mb()+kSessionMemoryMarginMb)
++                throw std::runtime_error("CPU chat quota and margin unavailable");
++#endif
++        }
++#else
+         auto need = estimate_session_memory(abs_path, mparams, chat_cparams);
++#endif
+         if (resident_requested) {
+             const auto v = admit_resident_flash_kv(need, n_ctx, working_set_mb(),
+                                                    app_memory_limit_mb(), gpu_mem_info(), 0);
+@@ -1715,7 +1821,12 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
+             return nullptr;
+         }
+     }
++#ifdef XLLAMA_UWP_READER
++    if (h && h->stream) h->stream->activate_cache();
++    llama_model* raw_model = gguf_load_checked(abs_path.c_str(), mparams,h?h->begin():nullptr);
++#else
+     llama_model* raw_model = gguf_load_checked(abs_path.c_str(), mparams);
++#endif
+     log_gguf_ws("after model load");
+     if (!raw_model) {
+         if (err)
+@@ -1737,10 +1848,26 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
+     }
+ 
+     log_output("[xllama] Session: GGUF model loaded via llama.cpp (persistent)\n");
++#ifdef XLLAMA_UWP_READER
++    LlamaModelPtr owning(raw_model);
++    if(h) {
++        h->verify();
++        if(h->stream){
++            h->stream->check_bound();
++        }
++    }
++    auto result = std::make_unique<LlamaSession>(
++        std::move(owning), std::move(adapter), sp.lora_scale, n_ctx, n_threads, sp.n_batch,
++#else
+     return std::make_unique<LlamaSession>(
+         LlamaModelPtr(raw_model), std::move(adapter), sp.lora_scale, n_ctx, n_threads, sp.n_batch,
++#endif
+         sp.n_ubatch, sp.kv_q8, sp.prompt_lookup, sp.prefix_snapshots, gpu_layers, abs_path, mparams,
+         sp.rerank, resident_admitted);
++#ifdef XLLAMA_UWP_READER
++    result->held=std::move(h);
++    return result;
++#endif
+ }
+ } // namespace detail
+ 
+diff --git a/src/bridge/uwp/chat_attempt.h b/src/bridge/uwp/chat_attempt.h
+new file mode 100644
+index 0000000..a9ad15f
+--- /dev/null
++++ b/src/bridge/uwp/chat_attempt.h
+@@ -0,0 +1,126 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include "stream_owner.h"
++#include "xllama/chat_prompt.h"
++#include "xllama/sse.h"
++#include <nlohmann/json.hpp>
++
++namespace xllama::uwp::chat {
++using Json=nlohmann::json;
++inline Selection select(Profile p,std::wstring path,Clock::time_point expiry) {
++    const auto& m=*p.model;
++    return {m.folder,std::move(path),{m.bytes,m.digest},m.slots,m.slots*m.slot_bytes,
++            m.slots?m.slot_bytes:4096,expiry,&m};
++}
++inline SessionParams params(Profile p) {
++    SessionParams sp;
++    sp.model_path=p.model->folder;
++    sp.backend=Backend::LlamaCpp;
++    sp.n_ctx=p.context;
++    sp.n_batch=sp.n_ubatch=p.batch;
++    sp.n_threads=1;
++    sp.prefix_snapshots=false;
++    return sp;
++}
++inline GenerateParams generate(Profile p,const std::string& system,
++                               const std::vector<ChatTurn>& turns,const std::string& input) {
++    auto fmt=chat_format_for(p.model->folder,false);
++    GenerateParams gp;
++    gp.prompt=fmt.render_prompt(system,turns,input);
++    gp.stop_sequences=fmt.stop_sequences;
++    gp.n_predict=p.predict;
++    gp.temperature=0;
++    gp.seed=1;
++    return gp;
++}
++
++inline Json totals(const Snapshot& m) {
++    const auto& r=m.reader;
++    const auto& c=m.cache;
++    return {{"generation",m.generation},{"file_id",m.file_id},{"sha_bytes",m.sha_bytes},
++        {"cache_capacity",m.cache_capacity},{"acquisitions",m.acquisitions},{"releases",m.releases},
++        {"requests",c.requests},{"hits",c.hits},{"requested_bytes",c.requested_bytes},
++        {"hit_bytes",c.hit_bytes},{"logical_read_bytes",c.logical_read_bytes},{"evictions",c.evictions},
++        {"submissions",r.submissions},{"terminal_operations",r.terminal_operations},
++        {"terminal_bytes",r.terminal_bytes},{"polls",r.polls},{"cancellations",r.cancellations},
++        {"committed_bytes",r.committed_bytes},{"commits",r.commits},{"cause",int(m.cause)},
++        {"stage_capacity",r.stage_capacity},{"stage_high_water",r.stage_high_water},
++        {"terminal_wait_ns",r.terminal_wait_ns},{"first_native_error",r.first_native_error}};
++}
++// A recovery click is for exactly one submission. Without admission the hub
++// is still blocked, but the UI must offer a fresh, explicit Recover action.
++struct Recovery {
++    bool blocked=false, recover=false;
++    bool arm() {
++        if(!blocked || recover) return false;
++        return recover=true;
++    }
++    void finish_submission(const Turn& t) {
++        recover=false;
++        if(t.metrics.turn_id) blocked=t.state==Turn::Drained;
++    }
++};
++inline std::string history_text(Turn& t) {
++    auto text=t.result.output_text;
++    auto step=sse_utf8_step(text,true);
++    if(step.replace || step.take<text.size()) {
++        text.resize(step.replace ? 0 : step.take);
++        t.partial=true;
++    }
++    return text;
++}
++struct Attempt {
++    std::string id;
++    Json envelope, detail;
++    std::atomic<uint64_t> original{0};
++    bool ended=false, ui=false, stopping=false;
++    explicit Attempt(Profile p,std::string key,const std::string& instance,uint32_t pid):
++        id(std::move(key)),envelope{{"schema","xllama.attempt.v1"},{"attempt_id",id},
++            {"instance_id",instance},{"pid",pid},{"clock_id","steady_ns"},{"events",Json::array()}},
++        detail{{"schema","xllama.chat.detail.v1"},{"attempt_id",id},{"instance_id",instance},
++            {"pid",pid},{"model",p.model->key},{"sha256_expected",p.model->digest},
++            {"context",p.context},{"batch",p.batch},{"ubatch",p.batch},{"predict",p.predict}} {
++        event("send");
++    }
++    // Only the UI thread mutates JSON. Backdate first_callback to its native stamp.
++    void event(const char* key,Json extra=Json::object(),uint64_t stamp=0) {
++        auto& events=envelope.at("events");
++        if(events.size()>=128) throw std::length_error("attempt event cap");
++        extra["kind"]=key;
++        extra["t_ns"]=stamp?stamp:now_ns();
++        events.insert(std::upper_bound(events.begin(),events.end(),extra,
++            [](const Json& a,const Json& b){return a.at("t_ns")<b.at("t_ns");}),extra);
++    }
++    void finish(const Turn& t,bool persisted) {
++        const auto& m=t.metrics;
++        if(ended) throw std::logic_error("duplicate completion");
++        ended=true;
++        if(m.first_callback_ns) event("first_callback",{},m.first_callback_ns);
++        const bool ok=t.state==Turn::Complete && !t.partial && persisted;
++        const char* outcome=ok?"OK":t.state==Turn::Rejected && m.overflow?"OVERFLOW":
++            t.result.user_cancelled(m.stop_ns!=0)?"CANCELLED":"ERROR";
++        Json e={{"outcome",outcome}};
++        if(m.turn_id) {
++            e["turn_id"]=m.turn_id;
++            e["confirmations"]=m.confirmations;
++            e["partial"]=t.partial;
++            if(m.generation && m.finish_ns) {
++                e["io_terminal"]=m.reader.terminal_operations==m.reader.submissions;
++                e["leases_returned"]=m.acquisitions==m.releases;
++            }
++        }
++        if(!persisted) event("unknown",{{"reason","history_write_failed"}});
++        event("turn_end",e);
++        detail["terminal"]={{"state",int(t.state)},{"termination",int(t.result.termination)},
++            {"turn_id",m.turn_id},{"start_ns",m.start_ns},{"finish_ns",m.finish_ns},
++            {"stop_ns",m.stop_ns},{"prompt_ids",m.prompt_ids},{"prompt_count",m.prompt_count},
++            {"reserve",m.reserve},{"loaded_context",m.loaded_context},{"batch",m.batch},
++            {"ubatch",m.ubatch},{"overflow",m.overflow},{"accepted",m.prefill.accepted},
++            {"full",m.prefill.full},{"tail",m.prefill.tail},{"failed",m.prefill.failed},
++            {"admission_usage",m.admission_usage},{"admission_limit",m.admission_limit},
++            {"estimate_mb",m.estimate_mb},{"limit_mb",m.limit_mb},
++            {"prefill_ms",t.result.t_p_eval_ms},{"decode_ms",t.result.t_eval_ms},
++            {"peak_ws_mb",t.result.peak_ws_mb},{"totals",totals(m)}};
++    }
++};
++} // namespace xllama::uwp::chat
+diff --git a/src/bridge/uwp/chat_policy.h b/src/bridge/uwp/chat_policy.h
+new file mode 100644
+index 0000000..f3a51de
+--- /dev/null
++++ b/src/bridge/uwp/chat_policy.h
+@@ -0,0 +1,97 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include <algorithm>
++#include <cstdint>
++#include <stdexcept>
++#include <string>
++#include <string_view>
++#include <vector>
++
++namespace xllama::uwp::chat {
++struct Model {
++    const char *key, *folder, *filename, *digest;
++    uint64_t bytes;
++    size_t slots, slot_bytes;
++};
++inline constexpr Model models[]={
++    {"S","lfm25-350m","LFM2.5-350M-QAD-Q4_0.gguf",
++     "3d10b6ab8fc91a919534b9558e266255aca0bbc7f6d015963599aa9e74e05b1d",219312832,0,0},
++    {"M8","lfm25-8b-a1b","LFM2.5-8B-A1B-Q4_K_M.gguf",
++     "4923ec14f06b968b74d663e5949867d2d9c3bf13a20b8be1a9f9af39989b2bb0",5155564768ULL,438,3010560},
++    {"M24","lfm25-24b-a2b","LFM2.5-24B-A2B-Q4_K_M.gguf",
++     "d3334405b96228eb9908cdebb5c6194908f2da64282bda852afc3a3910c64e7d",14526258464ULL,511,2580480}
++};
++inline bool valid_batch(int n,int u) {
++    return n==u && (n==1 || n==64 || n==128 || n==256);
++}
++struct Profile {
++    const Model *model;
++    int context, batch, predict;
++};
++inline Profile parse(std::string line) {
++    if(line.size()>64) throw std::invalid_argument("profile length");
++    if(!line.empty() && line.back()=='\n') line.pop_back();
++    if(!line.empty() && line.back()=='\r') line.pop_back();
++    for(auto& m:models) for(int c:{512,2048,4096,8192})
++        for(int b:{1,64,128,256}) for(int p:{32,256}) {
++            if(!m.slots && (c!=512 || b!=1 || p!=32)) continue;
++            if(line==std::string(m.key)+" "+std::to_string(c)+" "+
++               std::to_string(b)+" "+std::to_string(p)) return {&m,c,b,p};
++        }
++    throw std::invalid_argument("unknown CPU chat profile");
++}
++inline int reserve(int predict) { return std::max(predict,250)+1; }
++
++// Preserve pair boundaries even if an interrupted assistant already has text.
++template<class Messages,class Role,class Emit>
++void confirmed(const Messages& messages,Role user,Role assistant,Emit emit) {
++    if(messages.size()%2) throw std::invalid_argument("unpaired history");
++    for(size_t i=0;i<messages.size();i+=2) {
++        const auto& u=messages[i];
++        const auto& a=messages[i+1];
++        if(u.role!=user || a.role!=assistant || u.partial)
++            throw std::invalid_argument("invalid history");
++        if(!a.partial) emit(u.content,a.content);
++    }
++}
++
++// Only committed pieces enter. Hold a possible marker prefix across callback boundaries.
++class Pieces {
++    std::string pending;
++    bool stopped=false;
++public:
++    static constexpr std::string_view marker="<|im_end|>";
++    std::string take(std::string_view v) {
++        if(stopped) return {};
++        pending.append(v.data(),v.size());
++        const auto at=pending.find(marker);
++        if(at!=std::string::npos) {
++            stopped=true;
++            pending.resize(at);
++            return finish();
++        }
++        size_t n=std::min(marker.size()-1,pending.size());
++        while(n && pending.compare(pending.size()-n,n,marker.data(),n)) --n;
++        auto out=pending.substr(0,pending.size()-n);
++        pending.erase(0,out.size());
++        return out;
++    }
++    std::string finish() { std::string out; out.swap(pending); return out; }
++};
++
++struct Progress { int accepted=0, full=0, tail=0, failed=0; };
++// Same decoder for a full group and a tail. No token can be sampled on failure.
++template<class Cancel,class Decode>
++bool prefill(int count,int batch,Progress& p,Cancel cancel,Decode decode) {
++    if(!valid_batch(batch,batch) || count<=0 || p.accepted) return false;
++    while(p.accepted<count) {
++        if(cancel()) return false;
++        int n=std::min(batch,count-p.accepted);
++        if(!decode(p.accepted,n)) { p.failed=n; return false; }
++        p.accepted+=n;
++        if(n==batch) ++p.full;
++        else p.tail=n;
++    }
++    return !cancel();
++}
++} // namespace xllama::uwp::chat
+diff --git a/src/bridge/uwp/held_stream.h b/src/bridge/uwp/held_stream.h
+new file mode 100644
+index 0000000..6d5624d
+--- /dev/null
++++ b/src/bridge/uwp/held_stream.h
+@@ -0,0 +1,87 @@
++#pragma once
++#include "stream_owner.h"
++#include "xllama/moe_expert_stream.h"
++
++namespace xllama::uwp {
++ValidationResult digest_file(FILE*,uint64_t,const Ticket&);
++
++// Destroyed after context, thread pools and model. All graph calls are synchronous
++// on the coordinator. Worker release is ordered by ggml's two barriers.
++class Held {
++    Ticket& ticket;
++    WindowsInputCandidate source;
++    std::shared_ptr<WindowsReader> reader;
++public:
++    std::unique_ptr<MoeExpertStream> stream;
++    Held(const std::string& label,Ticket& t):ticket(t) {
++        const auto& s=t.selected;
++        const bool resident_control=s.profile==&chat::models[0];
++        if(s.profile) {
++            const auto& p=*s.profile;
++            if(label!=p.folder || s.file.bytes!=p.bytes || s.file.sha256!=p.digest ||
++               s.slots!=p.slots || s.cache_budget!=p.slots*p.slot_bytes)
++                throw std::invalid_argument("profile mismatch");
++        }
++        if(label!=s.model_id || (!resident_control && (!s.slots || !s.cache_budget)) || s.cache_budget>(size_t(1)<<31) ||
++           s.local_path.find(L'\0')!=std::wstring::npos)
++            throw std::invalid_argument("stream selection");
++        source=open_windows_input_candidate(s.local_path,s.file,
++            [&](FILE* f,uint64_t bytes){return digest_file(f,bytes,t);},
++            s.deadline,s.stage_bytes);
++        t.metrics.file_id=source.admission.identity;
++        t.metrics.sha_bytes=source.admission.bytes;
++        reader=source.make_reader(s.stage_bytes);
++        {
++            std::lock_guard<std::mutex> lock(t.commit);
++            if(t.stopped) throw std::runtime_error("stopped during open");
++            t.control=source.control;
++        }
++        if(resident_control) return; // validated resident control, no expert provider
++        stream=MoeExpertStream::open(label,{s.slots,s.cache_budget,begin(),true,
++                                           reader,source.admission.bytes});
++        if(stream->plan().slot_bytes>s.stage_bytes ||
++           (s.profile && s.profile->slot_bytes!=stream->plan().slot_bytes))
++            throw std::runtime_error("expert exceeds reader stage");
++        stream->set_stop(&t.stopped);
++        t.metrics.cache_capacity=stream->plan().cache_bytes;
++    }
++    FILE* begin() const {
++        verify();
++        if(std::fseek(source.file,0,SEEK_SET) || std::ftell(source.file)!=0)
++            throw std::runtime_error("held rewind");
++        return source.file;
++    }
++    void verify() const {
++        if(ticket.stopped) throw std::runtime_error("stopped");
++        source.validate_binding(source.file);
++        if(stream && !stream->error().empty()) throw std::runtime_error(stream->error());
++    }
++    Ticket& request() {return ticket;}
++    void snapshot() {
++        ticket.metrics.reader=reader->ledger_after_drain();
++        ticket.metrics.cause=reader->cause_after_drain();
++        if(!stream) return;
++        ticket.metrics.cache=stream->counters();
++        ticket.metrics.acquisitions=stream->acquisitions();
++        ticket.metrics.releases=stream->releases();
++    }
++    // Shared by the production post-decode path and the synthetic backend.
++    void finish(InferenceResult& result) {
++        snapshot();
++        try {
++            source.validate_terminal(source.file);
++            if (stream && !stream->error().empty() && ticket.metrics.cause!=Cause::stopped)
++                throw std::runtime_error(stream->error());
++        } catch(const std::runtime_error& e) {
++            result.success=false;
++            result.termination=DecodeTermination::BackendFailure;
++            if (!result.error_msg.empty()) result.error_msg+=" / ";
++            result.error_msg+=e.what();
++        }
++    }
++    ~Held() {
++        source.control->drain_to_terminal();
++        snapshot();
++    }
++};
++} // namespace xllama::uwp
+diff --git a/src/bridge/uwp/staged_reader_core.h b/src/bridge/uwp/staged_reader_core.h
+new file mode 100644
+index 0000000..0411c11
+--- /dev/null
++++ b/src/bridge/uwp/staged_reader_core.h
+@@ -0,0 +1,115 @@
++#pragma once
++#include <atomic>
++#include <chrono>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <mutex>
++#include <stdexcept>
++#include <utility>
++#include <vector>
++
++namespace xllama::uwp {
++using Clock = std::chrono::steady_clock;
++enum class Cause { none, stopped, deadline, io, short_read, identity, protocol };
++// Pending + error means completion is UNKNOWN: cancel and keep polling, never free.
++struct IoResult { bool terminal; size_t bytes; uint32_t error; };
++struct Ledger {
++    uint64_t submissions=0, terminal_operations=0, terminal_bytes=0;
++    uint64_t polls=0, cancellations=0, commits=0;
++    uint64_t committed_bytes=0, terminal_wait_ns=0, stage_capacity=0, stage_high_water=0;
++    uint32_t first_native_error=0;
++};
++
++// Backend start/poll/cancel/identity must be noexcept. A pending operation must
++// eventually be reported terminal by the backend; there is NO hard drain deadline.
++// This is the algorithm used by the Windows adapter, also exercised with fake I/O.
++template<class Backend> class StagedReaderCore {
++    static size_t checked_stage(size_t bytes) {
++        if(!bytes || bytes>4u*1024u*1024u) throw std::invalid_argument("bounded stage");
++        return bytes;
++    }
++    Backend backend_; // holds file/event longer than stage storage
++    std::vector<unsigned char> stage_;
++    const uint64_t file_bytes_;
++    const Clock::time_point deadline_;
++    std::atomic<bool> stopped_{false};
++    std::mutex read_mutex_;
++    Cause cause_=Cause::none;
++    Ledger ledger_{};
++    void latch(Cause cause) noexcept { if (cause_==Cause::none) cause_=cause; }
++    void check_stop() noexcept {
++        if (stopped_.load(std::memory_order_acquire)) latch(Cause::stopped);
++        if (Clock::now()>=deadline_) latch(Cause::deadline);
++    }
++    [[noreturn]] void fail() const { throw std::runtime_error("UWP staged Reader failed; session invalid"); }
++public:
++    StagedReaderCore(Backend backend, uint64_t file_bytes, size_t stage_bytes,
++                     Clock::time_point deadline)
++        :backend_(std::move(backend)),stage_(checked_stage(stage_bytes)),file_bytes_(file_bytes),deadline_(deadline) {
++        if (!file_bytes || !stage_bytes || stage_bytes>4u*1024u*1024u || deadline<=Clock::now())
++            throw std::invalid_argument("bounded Reader size/deadline");
++        ledger_.stage_capacity=stage_bytes;
++    }
++    StagedReaderCore(const StagedReaderCore&)=delete;
++    StagedReaderCore& operator=(const StagedReaderCore&)=delete;
++    void request_stop() noexcept { stopped_.store(true,std::memory_order_release); }
++    void drain_to_terminal() noexcept {
++        request_stop();
++        // A read owns this lock through actual completion and commit/refusal.
++        // May block indefinitely on failed native cancellation. Never release early.
++        std::lock_guard<std::mutex> guard(read_mutex_);
++    }
++    // Caller may inspect only after read has returned / graph workers drained.
++    const Ledger& ledger_after_drain() const noexcept { return ledger_; }
++    Cause cause_after_drain() const noexcept { return cause_; }
++    size_t stage_bytes() const noexcept { return stage_.size(); }
++
++    size_t read(uint64_t offset, unsigned char* destination, size_t bytes) {
++        std::unique_lock<std::mutex> lock(read_mutex_,std::try_to_lock);
++        if (!lock.owns_lock()) throw std::logic_error("Reader coordinator must be serialized");
++        check_stop();
++        if (cause_!=Cause::none) fail();
++        if (!destination || bytes>stage_.size() || offset>file_bytes_ || bytes>file_bytes_-offset)
++            { latch(Cause::protocol); fail(); }
++        if (!backend_.identity()) { latch(Cause::identity); fail(); }
++        if (!bytes) return 0;
++        ++ledger_.submissions;
++        if(bytes>ledger_.stage_high_water) ledger_.stage_high_water=bytes;
++        auto submitted=Clock::now();
++        IoResult result=backend_.start(offset,stage_.data(),bytes);
++        bool cancelled=false;
++        while (!result.terminal) {
++            if (result.error) {
++                if(!ledger_.first_native_error) ledger_.first_native_error=result.error;
++                latch(Cause::protocol);
++            }
++            check_stop();
++            if (cause_!=Cause::none && !cancelled) {
++                ++ledger_.cancellations;
++                backend_.cancel(); // request only; return code is NOT completion
++                cancelled=true;
++            }
++            ++ledger_.polls;
++            result=backend_.poll(50); // retain stage/OVERLAPPED/event/file on every timeout
++        }
++        ++ledger_.terminal_operations;
++        ledger_.terminal_wait_ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-submitted).count();
++        ledger_.terminal_bytes+=result.bytes; // logical completed bytes, NOT physical SSD traffic
++        if (result.error) {
++            if(!ledger_.first_native_error) ledger_.first_native_error=result.error;
++            latch(Cause::io);
++        }
++        if (result.bytes!=bytes) latch(Cause::short_read);
++        check_stop();
++        if (!backend_.identity()) latch(Cause::identity);
++        check_stop();
++        if (cause_!=Cause::none) fail();
++        // No partial, failed, cancelled, expired or identity-changed bytes reach caller.
++        std::memcpy(destination,stage_.data(),bytes);
++        ++ledger_.commits;
++        ledger_.committed_bytes+=bytes;
++        return bytes;
++    }
++};
++} // namespace xllama::uwp
+diff --git a/src/bridge/uwp/stream_owner.cpp b/src/bridge/uwp/stream_owner.cpp
+new file mode 100644
+index 0000000..885e06f
+--- /dev/null
++++ b/src/bridge/uwp/stream_owner.cpp
+@@ -0,0 +1,189 @@
++#include "stream_owner.h"
++#include "xllama/session_hub.h"
++#include <utility>
++#ifdef _WIN32
++#include <winrt/base.h>
++#endif
++
++namespace xllama::uwp {
++namespace {
++std::atomic<uint64_t> serial{0};
++}
++StreamOwner::StreamOwner(Selection spec):selection(std::move(spec)),worker([this]{loop();}) {}
++StreamOwner::~StreamOwner() {
++    stop();
++    { std::lock_guard<std::mutex> lock(mutex); ending=true; }
++    wake.notify_one();
++    worker.join();
++}
++void StreamOwner::loop() {
++#ifdef _WIN32
++    try { winrt::init_apartment(winrt::apartment_type::multi_threaded); }
++    catch(...) { ready=false; }
++#endif
++    for (;;) {
++        std::unique_lock<std::mutex> lock(mutex);
++        wake.wait(lock,[&]{return ending || job.valid();});
++        if(!job.valid()) break;
++        auto next=std::move(job);
++        lock.unlock();
++        next();
++    }
++    {
++    auto& hub=session_hub();
++    std::lock_guard<std::mutex> lock(hub.mtx);
++    if(hub.stream_thread==std::this_thread::get_id()) {
++        hub.reset_locked();
++        hub.stream_thread={};
++    }
++    }
++#ifdef _WIN32
++    if(ready) winrt::uninit_apartment();
++#endif
++}
++uint64_t StreamOwner::active_turn_id() {
++    std::lock_guard<std::mutex> lock(mutex);
++    return accepting_stop ? active_id : 0;
++}
++bool StreamOwner::stop(uint64_t expected) {
++    // Serialize Stop against submission and terminal handoff, never the hub.
++    std::lock_guard<std::mutex> lock(mutex);
++    if(!accepting_stop || (expected && expected!=active_id)) return false;
++    ticket->stop();
++    return true;
++}
++Turn StreamOwner::send(SessionParams sp,GenerateParams gp,bool recover,std::atomic<uint64_t>* published_id) {
++    std::unique_lock<std::mutex> lock(mutex);
++    Turn rejected;
++    if(busy || ending) {rejected.state=Turn::Busy;return rejected;}
++    if(sp.backend!=Backend::LlamaCpp || sp.model_path.empty() || sp.model_path!=selection.model_id || sp.n_threads<1 ||
++       sp.n_threads>4 || !chat::valid_batch(sp.n_batch,sp.n_ubatch) || sp.n_ctx<=0 || sp.n_ctx>8192 ||
++       sp.n_gpu_layers || sp.kv_q8 || sp.prompt_lookup || sp.rerank || sp.prefix_snapshots ||
++       sp.resident_flash_kv || !sp.lora_path.empty() || sp.ticket || gp.reuse_kv ||
++       gp.reasoning_budget>=0 || gp.n_predict<=0 || gp.n_predict>8192 || gp.prompt.size()>1048576 ||
++       gp.abort_flag || (selection.profile ?
++           (sp.n_threads!=1 || gp.stop_sequences!=std::vector<std::string>{"<|im_end|>"}) :
++           (!gp.stop_sequences.empty() || sp.n_batch!=1))) {
++        rejected.result.error_msg="unsupported CPU stream request";
++        return rejected;
++    }
++    auto previous=ticket;
++    if(!ticket || recover) ticket=std::make_shared<Ticket>(selection);
++    sp.ticket=ticket;
++    job=std::packaged_task<Turn()>([this,sp,gp,recover]{return run(sp,gp,recover);});
++    auto ready=job.get_future();
++    active_id=++serial;
++    busy=accepting_stop=true;
++    if(published_id) published_id->store(active_id);
++    lock.unlock();
++    wake.notify_one();
++    try {
++        auto result=ready.get();
++        lock.lock(); busy=accepting_stop=false;
++        if(recover && (result.state==Turn::Busy || result.state==Turn::Blocked))
++            ticket=previous;
++        return result;
++    } catch(...) {
++        lock.lock(); busy=accepting_stop=false;
++        throw;
++    }
++}
++
++Turn StreamOwner::run(SessionParams sp,GenerateParams gp,bool recover) {
++    Turn out;
++    if(!ready) { out.result.error_msg="coordinator apartment failed"; return out; }
++    auto& hub=session_hub();
++    std::unique_lock<std::mutex> lock(hub.mtx,std::try_to_lock);
++    if(!lock || (hub.stream_thread!=std::thread::id{} &&
++                 hub.stream_thread!=std::this_thread::get_id())) {
++        out.state=Turn::Busy;
++        return out;
++    }
++    if(recover!=hub.blocked || (recover && hub.session) ||
++       (hub.session && hub.params.ticket && !same_load(sp,hub.params))) {
++        out.state=Turn::Blocked;
++        return out;
++    }
++    hub.stream_thread=std::this_thread::get_id();
++    hub.blocked=false;
++    auto& t=*sp.ticket;
++    auto& m=t.metrics;
++    m.turn_id=active_id;
++    m.start_ns=now_ns();
++    m.finish_ns=m.first_callback_ns=m.confirmations=0;
++    m.prompt_ids.clear();
++    m.prompt_count=m.context=m.reserve=0;
++    m.overflow=false;
++    m.prefill={};
++    m.loaded_context=m.batch=m.ubatch=0;
++    std::string prefix;
++    try {
++        if(t.stopped || Clock::now()>=t.selected.deadline) throw std::runtime_error("stopped/expired");
++        std::string error;
++        struct Coordinator {
++            explicit Coordinator(Ticket& owner){ active_ticket=&owner; }
++            ~Coordinator(){ active_ticket=nullptr; }
++        } coordinator(t);
++        if(hub.session && hub.params.ticket && !hub.session->usable())
++            throw std::runtime_error("explicit recovery required");
++        auto s=hub.ensure_locked(sp.model_path,sp,&error,SessionOwner::Gui);
++        if(!s) throw std::runtime_error(error);
++        m.generation=hub.generation;
++        gp.abort_flag=&t.stopped;
++        gp.abort_reason=AbortReason::UserStop;
++        chat::Pieces pieces;
++        auto publish=[&,deliver=gp.on_token](std::string_view v){
++            if(v.empty()) return;
++            prefix.append(v.data(),v.size());
++            if(!m.first_callback_ns && !v.empty()) m.first_callback_ns=now_ns();
++            if(deliver) deliver(v);
++        };
++        gp.on_token=[&](std::string_view piece){
++            if(selection.profile) publish(pieces.take(piece));
++            else publish(piece);
++        };
++        out.result=s->generate(gp);
++        if(selection.profile && out.result.success &&
++           out.result.termination!=DecodeTermination::Cancelled) {
++            publish(pieces.finish());
++            if(out.result.output_text!=prefix)
++                throw std::runtime_error("visible/committed token mismatch");
++        }
++        if(m.overflow) out.state=Turn::Rejected;
++        else if(out.result.success && out.result.termination!=DecodeTermination::Cancelled)
++            out.state=Turn::Complete;
++        else out.state=Turn::Drained;
++    } catch(...) {
++        out.state=Turn::Drained;
++        out.result.termination=DecodeTermination::BackendFailure;
++        out.result.error_msg="stream failure";
++        try { throw; } catch(const std::exception& e){out.result.error_msg=e.what();} catch(...) {}
++    }
++    {
++        std::lock_guard<std::mutex> submission(mutex);
++        accepting_stop=false;
++        std::lock_guard<std::mutex> guard(t.commit);
++        m.stop_ns=t.stop_time;
++        if(t.stopped || Clock::now()>=t.selected.deadline ||
++           m.acquisitions!=m.releases || m.reader.submissions!=m.reader.terminal_operations)
++            out.state=Turn::Drained;
++    }
++    if(out.state==Turn::Drained) {
++        hub.blocked=true;
++        hub.reset_locked(); // destruct context, model, stream, then held file
++        // Never relabel an independent backend failure, failed identity or stall.
++        if(t.stopped && (out.result.success || out.result.user_cancelled(true))) {
++            out.result.termination=DecodeTermination::Cancelled;
++            out.result.abort_reason=AbortReason::UserStop;
++        }
++        out.result.success=false;
++        out.result.retry_full_prompt=false;
++        out.partial=!prefix.empty() || m.confirmations!=0;
++        out.result.output_text=std::move(prefix);
++        out.result.n_eval=static_cast<int>(m.confirmations);
++    }
++    m.finish_ns=now_ns();
++    out.metrics=m;
++    return out;
++}
++} // namespace xllama::uwp
+diff --git a/src/bridge/uwp/stream_owner.h b/src/bridge/uwp/stream_owner.h
+new file mode 100644
+index 0000000..b802d53
+--- /dev/null
++++ b/src/bridge/uwp/stream_owner.h
+@@ -0,0 +1,103 @@
++#pragma once
++#include "windows_held_reader.h"
++#include "chat_policy.h"
++#include "xllama/session.h"
++#include <condition_variable>
++#include <future>
++#include <thread>
++
++namespace xllama::uwp {
++// Trusted app input only. Never populated from a network request.
++struct Selection {
++    std::string model_id;
++    std::wstring local_path;
++    ExpectedFile file;
++    size_t slots, cache_budget, stage_bytes;
++    Clock::time_point deadline;
++    const chat::Model* profile=nullptr;
++};
++
++struct Snapshot {
++    uint64_t turn_id=0, generation=0, start_ns=0, first_callback_ns=0, finish_ns=0;
++    uint64_t sha_bytes=0, cache_capacity=0, stop_ns=0, confirmations=0;
++    uint64_t acquisitions=0, releases=0;
++    std::string file_id;
++    Ledger reader;
++    MoeCacheCounters cache;
++    Cause cause=Cause::none;
++    std::vector<int32_t> prompt_ids;
++    int prompt_count=0, reserve=0, context=0;
++    bool overflow=false;
++    chat::Progress prefill;
++    uint64_t estimate_mb=0, limit_mb=0, admission_usage=0, admission_limit=0;
++    int loaded_context=0, batch=0, ubatch=0;
++};
++struct Turn {
++    enum State { Busy, Blocked, Rejected, Complete, Drained } state=Rejected;
++    Snapshot metrics;
++    InferenceResult result;
++    bool partial=false;
++};
++
++inline uint64_t now_ns() {
++    return std::chrono::duration_cast<std::chrono::nanoseconds>(
++        Clock::now().time_since_epoch()).count();
++}
++
++struct Ticket {
++    const Selection selected;
++    std::mutex commit;
++    std::atomic_bool stopped{false};
++    std::weak_ptr<WindowsInputControl> control;
++    Snapshot metrics;
++    uint64_t stop_time=0;
++
++    explicit Ticket(Selection s):selected(std::move(s)) {}
++    void stop() {
++        std::shared_ptr<WindowsInputControl> c;
++        {
++            std::lock_guard<std::mutex> guard(commit);
++            if(!stopped.exchange(true)) stop_time=now_ns();
++            c=control.lock();
++        }
++        if(c) c->request_stop();
++    }
++    bool admit_token(bool aborted) {
++        std::lock_guard<std::mutex> guard(commit);
++        if(stopped || aborted || Clock::now()>=selected.deadline) return false;
++        ++metrics.confirmations;
++        return true;
++    }
++    bool fit(const std::vector<int32_t>& ids,int predict,int context) {
++        metrics.context=context;
++        metrics.prompt_count=static_cast<int>(ids.size());
++        metrics.reserve=selected.profile?chat::reserve(predict):predict+1;
++        metrics.overflow=metrics.prompt_count>context-metrics.reserve;
++        if(ids.size()<=8193) metrics.prompt_ids=ids;
++        return !ids.empty() && !metrics.overflow;
++    }
++};
++
++// One synchronous foreground caller on a background task. A second send never queues.
++// Application keeps this owner alive through send and joins it off the UI thread.
++class StreamOwner {
++    const Selection selection;
++    std::mutex mutex;
++    std::condition_variable wake;
++    std::shared_ptr<Ticket> ticket;
++    uint64_t active_id=0; // protected by mutex
++    std::packaged_task<Turn()> job;
++    bool ending=false, busy=false, accepting_stop=false, ready=true;
++    std::thread worker;
++    void loop();
++    Turn run(SessionParams,GenerateParams,bool);
++public:
++    explicit StreamOwner(Selection);
++    ~StreamOwner();
++    StreamOwner(const StreamOwner&)=delete;
++    Turn send(SessionParams,GenerateParams,bool explicit_recover=false, std::atomic<uint64_t>* published_id=nullptr);
++    // Use a nonzero id for delayed UI events. Zero means the active turn now.
++    uint64_t active_turn_id();
++    bool stop(uint64_t expected=0);
++};
++} // namespace xllama::uwp
+diff --git a/src/bridge/uwp/windows_held_reader.cpp b/src/bridge/uwp/windows_held_reader.cpp
+new file mode 100644
+index 0000000..f92aef2
+--- /dev/null
++++ b/src/bridge/uwp/windows_held_reader.cpp
+@@ -0,0 +1,248 @@
++#if !defined(_WIN32)
++#error "Windows implementation requires Windows/UWP SDK; portable tests cover only staged_reader_core.h"
++#endif
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <windows.h>
++#include <io.h>
++#include <fcntl.h>
++#include <algorithm>
++#include <iomanip>
++#include <sstream>
++#include <system_error>
++#include "windows_held_reader.h"
++
++namespace xllama::uwp {
++namespace {
++[[noreturn]] void winfail(const char* what) {
++    throw std::system_error(static_cast<int>(GetLastError()),std::system_category(),what);
++}
++struct Handle {
++    HANDLE value=INVALID_HANDLE_VALUE;
++    Handle()=default;
++    explicit Handle(HANDLE h):value(h){}
++    Handle(Handle&& o) noexcept:value(o.release()){}
++    Handle& operator=(Handle&& o) noexcept {
++        if(this!=&o) {
++            if(value!=INVALID_HANDLE_VALUE && value!=nullptr) CloseHandle(value);
++            value=o.release();
++        }
++        return *this;
++    }
++    Handle(const Handle&)=delete;
++    Handle& operator=(const Handle&)=delete;
++    ~Handle(){ if(value!=INVALID_HANDLE_VALUE && value!=nullptr) CloseHandle(value); }
++    HANDLE release() noexcept { auto h=value;value=INVALID_HANDLE_VALUE;return h; }
++};
++struct Identity {
++    FILE_ID_INFO id{};
++    FILE_STANDARD_INFO standard{};
++    FILE_BASIC_INFO basic{};
++};
++bool inspect(HANDLE h,Identity& out) noexcept {
++    FILE_ATTRIBUTE_TAG_INFO tag{};
++    return GetFileType(h)==FILE_TYPE_DISK &&
++        GetFileInformationByHandleEx(h,FileIdInfo,&out.id,sizeof(out.id)) &&
++        GetFileInformationByHandleEx(h,FileStandardInfo,&out.standard,sizeof(out.standard)) &&
++        GetFileInformationByHandleEx(h,FileBasicInfo,&out.basic,sizeof(out.basic)) &&
++        GetFileInformationByHandleEx(h,FileAttributeTagInfo,&tag,sizeof(tag)) &&
++        !(tag.FileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY)) &&
++        !out.standard.Directory && !out.standard.DeletePending &&
++        out.standard.NumberOfLinks==1 && out.standard.EndOfFile.QuadPart>0;
++}
++bool same(const Identity& a,const Identity& b) noexcept {
++    return a.id.VolumeSerialNumber==b.id.VolumeSerialNumber &&
++        std::memcmp(a.id.FileId.Identifier,b.id.FileId.Identifier,sizeof(a.id.FileId.Identifier))==0 &&
++        a.standard.EndOfFile.QuadPart==b.standard.EndOfFile.QuadPart &&
++        a.basic.CreationTime.QuadPart==b.basic.CreationTime.QuadPart &&
++        a.basic.LastWriteTime.QuadPart==b.basic.LastWriteTime.QuadPart &&
++        a.basic.ChangeTime.QuadPart==b.basic.ChangeTime.QuadPart;
++}
++struct FileOwner final : WindowsInputControl {
++    FILE* file=nullptr;
++    Handle async_file;
++    Identity identity{};
++    std::mutex factory_mutex;
++    bool reader_created=false;
++    std::atomic<bool> stopping{false};
++    std::weak_ptr<WindowsReader> reader;
++    ~FileOwner(){ if(file) std::fclose(file); }
++    bool stable() const noexcept {
++        Identity a{},b{};
++        auto sync=reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(file)));
++        return inspect(sync,a) && inspect(async_file.value,b) &&
++            same(a,identity) && same(b,identity);
++    }
++    void request_stop() noexcept override {
++        stopping.store(true,std::memory_order_release);
++        std::shared_ptr<WindowsReader> live;
++        { std::lock_guard<std::mutex> guard(factory_mutex);live=reader.lock(); }
++        if(live) live->request_stop();
++    }
++    void drain_to_terminal() noexcept override {
++        request_stop();
++        std::shared_ptr<WindowsReader> live;
++        { std::lock_guard<std::mutex> guard(factory_mutex);live=reader.lock(); }
++        if(live) live->drain_to_terminal();
++    }
++};
++class WindowsIo {
++    std::shared_ptr<FileOwner> file_;
++    Handle event_;
++    OVERLAPPED operation_{};
++    bool pending_=false;
++public:
++    explicit WindowsIo(std::shared_ptr<FileOwner> file):file_(std::move(file)),
++        event_(CreateEventExW(nullptr,nullptr,CREATE_EVENT_MANUAL_RESET,EVENT_ALL_ACCESS)) {
++        if(!event_.value) winfail("CreateEventExW");
++    }
++    WindowsIo(WindowsIo&&)=default;
++    WindowsIo(const WindowsIo&)=delete;
++    bool identity() const noexcept { return !pending_ && file_->stable(); }
++    IoResult start(uint64_t offset,unsigned char* stage,size_t bytes) noexcept {
++        if(pending_ || bytes>MAXDWORD) return {true,0,ERROR_INVALID_PARAMETER};
++        if(!ResetEvent(event_.value)) return {true,0,GetLastError()};
++        operation_={};operation_.Offset=static_cast<DWORD>(offset);
++        operation_.OffsetHigh=static_cast<DWORD>(offset>>32);operation_.hEvent=event_.value;
++        // For asynchronous handles, ReadFile's byte-count pointer is NULL.
++        // Even immediate success is collected through the same completion path.
++        if(ReadFile(file_->async_file.value,stage,static_cast<DWORD>(bytes),nullptr,&operation_)) {
++            pending_=true;return {false,0,0};
++        }
++        const DWORD error=GetLastError();
++        if(error!=ERROR_IO_PENDING) return {true,0,error};
++        pending_=true;return {false,0,0};
++    }
++    void cancel() noexcept {
++        // ERROR_NOT_FOUND can race completion; neither it nor success is a drain proof.
++        if(pending_) (void)CancelIoEx(file_->async_file.value,&operation_);
++    }
++    IoResult poll(uint32_t milliseconds) noexcept {
++        DWORD done=0;
++        if(GetOverlappedResultEx(file_->async_file.value,&operation_,&done,milliseconds,FALSE)) {
++            pending_=false;return {true,done,0};
++        }
++        const DWORD error=GetLastError();
++        if(error==WAIT_TIMEOUT || error==ERROR_IO_INCOMPLETE || error==WAIT_IO_COMPLETION)
++            return {false,0,0};
++        // Only the kernel-signalled, private manual-reset event permits error
++        // completion. Unexpected API/wait failure with no signal stays UNKNOWN.
++        if(WaitForSingleObjectEx(event_.value,0,FALSE)==WAIT_OBJECT_0) {
++            pending_=false;return {true,done,error};
++        }
++        return {false,0,error?error:ERROR_INVALID_DATA};
++    }
++};
++class PlatformReader final : public WindowsReader {
++    StagedReaderCore<WindowsIo> core_;
++public:
++    PlatformReader(std::shared_ptr<FileOwner> file,size_t stage,Clock::time_point deadline)
++        :core_(WindowsIo(file),static_cast<uint64_t>(file->identity.standard.EndOfFile.QuadPart),stage,deadline){}
++    size_t read(uint64_t offset,unsigned char* destination,size_t bytes) override {
++        auto keep_alive=shared_from_this();
++        return core_.read(offset,destination,bytes);
++    }
++    void request_stop() noexcept override { core_.request_stop(); }
++    void drain_to_terminal() noexcept override { core_.drain_to_terminal(); }
++    Ledger ledger_after_drain() const override { return core_.ledger_after_drain(); }
++    Cause cause_after_drain() const override { return core_.cause_after_drain(); }
++};
++Handle open_file(const std::wstring& path,bool overlapped) {
++    CREATEFILE2_EXTENDED_PARAMETERS p{};p.dwSize=sizeof(p);
++    p.dwFileAttributes=FILE_ATTRIBUTE_NORMAL;
++    p.dwFileFlags=FILE_FLAG_OPEN_REPARSE_POINT|(overlapped?FILE_FLAG_OVERLAPPED:0);
++    Handle result(CreateFile2(path.c_str(),GENERIC_READ,FILE_SHARE_READ,OPEN_EXISTING,&p));
++    if(result.value==INVALID_HANDLE_VALUE) winfail("CreateFile2 read/share-read");
++    return result;
++}
++} // namespace
++WindowsInputCandidate open_windows_input_candidate(
++    const std::wstring& path,const ExpectedFile& expected,const ValidateHeldFile& validate,
++    Clock::time_point deadline,size_t stage_ceiling) {
++    if(path.empty() || !expected.bytes || expected.sha256.size()!=64 || !validate ||
++       !stage_ceiling || stage_ceiling>4u*1024u*1024u || deadline<=Clock::now() ||
++       !std::all_of(expected.sha256.begin(),expected.sha256.end(),[](char c){return
++           (c>='0'&&c<='9')||(c>='a'&&c<='f');}))
++        throw std::invalid_argument("explicit Windows held-source admission required");
++    auto owner=std::make_shared<FileOwner>();
++    auto sync=open_file(path,false);
++    owner->async_file=open_file(path,true);
++    Identity second{};
++    if(!inspect(sync.value,owner->identity) || !inspect(owner->async_file.value,second) ||
++       !same(owner->identity,second) ||
++       static_cast<uint64_t>(owner->identity.standard.EndOfFile.QuadPart)!=expected.bytes)
++        throw std::runtime_error("held loader/Reader files do not match expected identity/size");
++    const int fd=_open_osfhandle(reinterpret_cast<intptr_t>(sync.value),_O_RDONLY|_O_BINARY);
++    if(fd==-1) throw std::runtime_error("_open_osfhandle");
++    sync.release(); // descriptor now owns original synchronous HANDLE
++    owner->file=_fdopen(fd,"rb");
++    if(!owner->file) { _close(fd);throw std::runtime_error("_fdopen"); }
++    // Hashing is supplied by the trusted admission caller, never pathname re-open.
++    const auto actual=validate(owner->file,expected.bytes);
++    if(actual.bytes_checked!=expected.bytes || actual.sha256!=expected.sha256 ||
++       !owner->stable() || _fseeki64(owner->file,0,SEEK_SET)!=0 || Clock::now()>=deadline)
++        throw std::runtime_error("whole held-file validation failed");
++    std::ostringstream id;id<<std::hex<<owner->identity.id.VolumeSerialNumber<<':';
++    for(auto v:owner->identity.id.FileId.Identifier)
++        id<<std::setw(2)<<std::setfill('0')<<static_cast<unsigned>(v);
++    WindowsInputCandidate result;
++    result.file=owner->file;result.file_anchor=owner;
++    result.admission_anchor=owner;result.control=owner;
++    result.admission={expected.bytes,expected.sha256,id.str()};
++    result.validate_terminal=[owner,deadline](FILE* file) {
++        if(file!=owner->file || !owner->stable() || Clock::now()>=deadline)
++            throw std::runtime_error("Windows held binding invalid or expired");
++    };
++    result.validate_binding=[owner,check=result.validate_terminal](FILE* file) {
++        check(file);
++        if(owner->stopping.load(std::memory_order_acquire))
++            throw std::runtime_error("Windows held file stopped");
++    };
++    result.make_reader=[owner,deadline,stage_ceiling](size_t required)->std::shared_ptr<WindowsReader> {
++        std::lock_guard<std::mutex> guard(owner->factory_mutex);
++        if(owner->reader_created || owner->stopping.load(std::memory_order_acquire) ||
++           !required || required>stage_ceiling || !owner->stable())
++            throw std::runtime_error("single bounded Reader admission");
++        owner->reader_created=true;
++        auto reader=std::make_shared<PlatformReader>(owner,required,deadline);
++        owner->reader=reader;
++        return reader;
++    };
++    return result;
++}
++} // namespace xllama::uwp
++
++#include "stream_owner.h"
++#include <bcrypt.h>
++namespace xllama::uwp {
++ValidationResult digest_file(FILE* f,uint64_t bytes,const Ticket& t) {
++    struct Hash {
++        BCRYPT_ALG_HANDLE algorithm=nullptr;
++        BCRYPT_HASH_HANDLE state=nullptr;
++        ~Hash() {
++            if(state) BCryptDestroyHash(state);
++            if(algorithm) BCryptCloseAlgorithmProvider(algorithm,0);
++        }
++    } hash;
++    if(BCryptOpenAlgorithmProvider(&hash.algorithm,BCRYPT_SHA256_ALGORITHM,nullptr,0)<0 ||
++       BCryptCreateHash(hash.algorithm,&hash.state,nullptr,0,nullptr,0,0)<0)
++        throw std::runtime_error("BCrypt SHA256 setup");
++    std::vector<unsigned char> chunk(1024*1024);
++    for(uint64_t at=0;at<bytes;) {
++        const auto n=static_cast<ULONG>((std::min<uint64_t>)(chunk.size(),bytes-at));
++        if(t.stopped || Clock::now()>=t.selected.deadline ||
++           fread(chunk.data(),1,n,f)!=n ||
++           BCryptHashData(hash.state,chunk.data(),n,0)<0)
++            throw std::runtime_error("held SHA256 read");
++        at+=n;
++    }
++    unsigned char digest[32];
++    if(fgetc(f)!=EOF || ferror(f) || !feof(f) ||
++       BCryptFinishHash(hash.state,digest,sizeof digest,0)<0)
++        throw std::runtime_error("held SHA256 finish");
++    std::ostringstream hex;
++    for(unsigned char b:digest) hex<<std::hex<<std::setw(2)<<std::setfill('0')<<unsigned(b);
++    return {bytes,hex.str()};
++}
++} // namespace xllama::uwp
+diff --git a/src/bridge/uwp/windows_held_reader.h b/src/bridge/uwp/windows_held_reader.h
+new file mode 100644
+index 0000000..fb8e464
+--- /dev/null
++++ b/src/bridge/uwp/windows_held_reader.h
+@@ -0,0 +1,53 @@
++#pragma once
++#include "xllama/moe_expert_cache.h"
++#include "staged_reader_core.h"
++#include <cstdio>
++#include <functional>
++#include <memory>
++#include <string>
++
++namespace xllama::uwp {
++struct ExpectedFile { uint64_t bytes; std::string sha256; };
++struct ValidationResult { uint64_t bytes_checked; std::string sha256; };
++// Mandatory whole-held-FILE validator supplied by trusted app composition.
++// A callback's claim is not cryptographic implementation/acceptance by this adapter.
++using ValidateHeldFile = std::function<ValidationResult(FILE*,uint64_t)>;
++struct WindowsHeldVerifiedAdmission {
++    uint64_t bytes;
++    std::string sha256;
++    std::string identity; // file ID + volume, not pathname identity
++};
++class WindowsReader : public MoeExpertReader, public std::enable_shared_from_this<WindowsReader> {
++public:
++    virtual void request_stop() noexcept=0;
++    virtual void drain_to_terminal() noexcept=0;
++    virtual Ledger ledger_after_drain() const=0;
++    virtual Cause cause_after_drain() const=0;
++};
++struct WindowsInputControl {
++    virtual ~WindowsInputControl()=default;
++    virtual void request_stop() noexcept=0;
++    virtual void drain_to_terminal() noexcept=0;
++};
++// Explicit platform result, NOT an OwnedExpertInput with a forged Linux contract.
++struct WindowsInputCandidate {
++    FILE* file=nullptr; // borrowed; anchor owns FILE and both native handles
++    std::shared_ptr<void> file_anchor;
++    std::shared_ptr<void> admission_anchor;
++    // Completion checks identity and expiry even after a cooperative stop.
++    // It cannot admit new work. Only validate_binding may do that.
++    std::function<void(FILE*)> validate_terminal;
++    std::function<void(FILE*)> validate_binding;
++    std::shared_ptr<WindowsInputControl> control;
++    WindowsHeldVerifiedAdmission admission;
++    std::function<std::shared_ptr<WindowsReader>(size_t required_stage)> make_reader;
++};
++// trusted_local_path must come from authenticated app-owned LocalFolder selection,
++// not a LAN string. CreateFile2 applies the AppContainer namespace boundary.
++// Windows sharing != kernel immutability: pre-existing mappings/host/admin writers
++// remain outside this proof. Caller must additionally exclude its own writers.
++WindowsInputCandidate open_windows_input_candidate(
++    const std::wstring& trusted_local_path, const ExpectedFile& expected,
++    const ValidateHeldFile& validate_held, Clock::time_point absolute_deadline,
++    size_t stage_ceiling=4u*1024u*1024u);
++} // namespace xllama::uwp
+diff --git a/uwp/MainPage.cpp b/uwp/MainPage.cpp
+index ee64f51..70f5c8a 100644
+--- a/uwp/MainPage.cpp
++++ b/uwp/MainPage.cpp
+@@ -353,12 +353,20 @@ void MainPageController::Init() {
+         }
+     });
+     m_cancelButton.Click([self](IInspectable const&, RoutedEventArgs const&) {
+-        if (auto s = self.lock())
++        if (auto s = self.lock()) {
++#ifdef XLLAMA_UWP_READER
++            if(s->cpu_selected) { s->StopCpu(true); return; }
++#endif
+             s->OnCancelClick(nullptr, RoutedEventArgs{});
++        }
+     });
+     m_settingsButton.Click([self](IInspectable const&, RoutedEventArgs const&) {
+-        if (auto s = self.lock())
++        if (auto s = self.lock()) {
++#ifdef XLLAMA_UWP_READER
++            if(s->cpu_selected) { s->QuitCpu(); return; }
++#endif
+             s->ShowSettings();
++        }
+     });
+     m_newChatButton.Click([self](IInspectable const&, RoutedEventArgs const&) {
+         if (auto s = self.lock())
+diff --git a/uwp/MainPage.h b/uwp/MainPage.h
+index a568d29..32c7d3e 100644
+--- a/uwp/MainPage.h
++++ b/uwp/MainPage.h
+@@ -119,6 +119,15 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
+     // skip and runs again when the permit is released (session_preload.h).
+     void PreloadSessionAsync();
+     bool StartInference(std::wstring const& prompt);
++#ifdef XLLAMA_UWP_READER
++    struct CpuChat;
++    std::shared_ptr<CpuChat> cpu_chat;
++    bool cpu_selected=false;
++    bool StartCpuProfile();
++    winrt::fire_and_forget SendCpu(std::wstring prompt);
++    void StopCpu(bool recovery_click=false);
++    winrt::fire_and_forget QuitCpu();
++#endif
+     void OnRunClick(winrt::Windows::Foundation::IInspectable const&,
+                     winrt::Windows::UI::Xaml::RoutedEventArgs const&);
+     void OnCancelClick(winrt::Windows::Foundation::IInspectable const&,
+diff --git a/uwp/mainpage-inference.cpp b/uwp/mainpage-inference.cpp
+index 3fa94fc..35e1c95 100644
+--- a/uwp/mainpage-inference.cpp
++++ b/uwp/mainpage-inference.cpp
+@@ -9,6 +9,9 @@
+ 
+ #ifdef XLLAMA_UWP
+ 
++#ifdef XLLAMA_UWP_READER
++#include "mainpage-stream.inc"
++#endif
+ namespace xllama {
+ 
+ MainPageController::PromptPlan
+@@ -130,6 +133,13 @@ void MainPageController::SaveKvSnapshotAsync() {
+ // ---------------------------------------------------------------------------
+ 
+ bool MainPageController::StartInference(std::wstring const& prompt_w) {
++#ifdef XLLAMA_UWP_READER
++    if(cpu_selected) {
++        if(!cpu_chat || m_is_running.load()) return false;
++        SendCpu(prompt_w);
++        return true;
++    }
++#endif
+     auto compute_permit = ::xllama::try_acquire_compute_job();
+     if (!compute_permit && !::xllama::session_hub().preloading.load(std::memory_order_acquire)) {
+         m_promptInput.Text(winrt::hstring(prompt_w.c_str()));
+@@ -791,6 +801,9 @@ void MainPageController::OnRunClick(IInspectable const&, RoutedEventArgs const&)
+ }
+ 
+ void MainPageController::OnCancelClick(IInspectable const&, RoutedEventArgs const&) {
++#ifdef XLLAMA_UWP_READER
++    if(cpu_selected) { StopCpu(); return; }
++#endif
+     #ifdef XLLAMA_GUI_DICTATION
+     // B first drops a dictation being recorded: it is not a compute job (no
+     // permit until it stops), so cancel_target does not know it, and the job
+diff --git a/uwp/mainpage-model.cpp b/uwp/mainpage-model.cpp
+index ac04492..6ba5498 100644
+--- a/uwp/mainpage-model.cpp
++++ b/uwp/mainpage-model.cpp
+@@ -121,6 +121,9 @@ fire_and_forget MainPageController::EnsureModelAsync() {
+ }
+ 
+ void MainPageController::StartChosenModelOrAsk() {
++#ifdef XLLAMA_UWP_READER
++    if(StartCpuProfile()) return;
++#endif
+     if (!m_model_filename.empty()) {
+         EnsureModelAsync();
+         return;
+@@ -700,6 +703,9 @@ void MainPageController::LoadModelName() {
+ // ---------------------------------------------------------------------------
+ 
+ void MainPageController::PreloadSessionAsync() {
++#ifdef XLLAMA_UWP_READER
++    if(cpu_selected) return;
++#endif
+     const std::string model = ::xllama::wstring_to_utf8(m_model_filename);
+     if (model.empty())
+         return;
+diff --git a/uwp/mainpage-stream.inc b/uwp/mainpage-stream.inc
+new file mode 100644
+index 0000000..20f7d70
+--- /dev/null
++++ b/uwp/mainpage-stream.inc
+@@ -0,0 +1,252 @@
++// SPDX-License-Identifier: MIT
++// Included only from mainpage-inference.cpp in the opt-in dev candidate.
++#include "../src/bridge/uwp/chat_attempt.h"
++#include "xllama/atomic_file.h"
++#include "xllama/sse.h"
++#include <winrt/Windows.System.h>
++#include <fstream>
++
++namespace xllama {
++namespace cpu = ::xllama::uwp::chat;
++
++struct MainPageController::CpuChat : cpu::Recovery {
++    cpu::Profile profile;
++    std::string instance=ui::ChatHistory::NewId();
++    std::unique_ptr<uwp::StreamOwner> owner;
++    std::shared_ptr<cpu::Attempt> last;
++    cpu::Json prior=nullptr;
++    bool closing=false, failed=false;
++    explicit CpuChat(cpu::Profile p):profile(p) {
++        auto path=std::filesystem::path(local_wpath(L"models"))/p.model->folder/p.model->filename;
++        owner=std::make_unique<uwp::StreamOwner>(
++            cpu::select(p,path.wstring(),uwp::Clock::now()+std::chrono::hours(4)));
++    }
++    void quota() {
++        using M=winrt::Windows::System::MemoryManager;
++        try {
++            const auto limit=M::AppMemoryUsageLimit(), used=M::AppMemoryUsage();
++            if(limit && used) {
++                last->event("quota",{{"usage_bytes",used},{"limit_bytes",limit}});
++                return;
++            }
++        } catch(...) {}
++        last->event("quota");
++    }
++    bool save() noexcept {
++        try {
++            if(!last) return true;
++            auto base=std::filesystem::path(local_wpath(L"cpu-attempts"));
++            std::filesystem::create_directories(base);
++            auto envelope=last->envelope.dump(), detail=last->detail.dump();
++            return envelope.size()<=65536 && detail.size()<=131072 &&
++                replace_file_bytes(base/(last->id+".detail.json"),detail) &&
++                replace_file_bytes(base/(last->id+".json"),envelope);
++        } catch(...) { return false; }
++    }
++};
++
++bool MainPageController::StartCpuProfile() {
++    if(cpu_selected) return true;
++    try {
++        const std::filesystem::path f=local_wpath(L"cpu-chat.txt");
++        if(!std::filesystem::exists(f)) return false;
++        cpu_selected=true;
++        std::ifstream input(f,std::ios::binary);
++        char line[65];
++        if(!input || input.read(line,sizeof line) || !input.eof() || input.bad())
++            throw std::runtime_error("CPU profile read");
++        auto p=cpu::parse(std::string(line,static_cast<size_t>(input.gcount())));
++        // A different model has a different durable history. Use the ordinary
++        // History picker after restart. No implicit resume of a KV/session.
++        m_history.SetDir(wstring_to_utf8(local_wpath(L"cpu-chats-v1-")+utf8_to_wstring(p.model->key)));
++        if(!m_history.LoadIndex()) throw std::runtime_error("CPU history");
++        m_current={};
++        m_kv_valid=false;
++        m_system_prompt=kDefaultSystemPrompt;
++        cpu_chat=std::make_shared<CpuChat>(p);
++        m_model_filename=utf8_to_wstring(p.model->folder);
++        m_modelText.Text(utf8_to_wstring(std::string(p.model->key)+" CPU B"+std::to_string(p.batch)));
++        m_settingsButton.Content(make_icon_label(0xE8BB,L"Close chat and quit"));
++        if(m_imageButton) m_imageButton.IsEnabled(false);
++        if(m_dictateButton) m_dictateButton.IsEnabled(false);
++        m_model_setup_failed=false;
++        m_runButton.IsEnabled(true);
++        SetStatus(L"Use History to restore. File verification starts on Send.");
++    } catch(...) {
++        cpu_selected=true;
++        cpu_chat.reset();
++        m_runButton.IsEnabled(false);
++        SetStatus(L"Cannot open CPU chat profile or history",StatusKind::Error);
++    }
++    return true;
++}
++
++void MainPageController::StopCpu(bool recovery_click) {
++    auto c=cpu_chat;
++    if(!c || c->closing || !c->last || c->failed) return;
++    if(!m_is_running.load()) {
++        if(recovery_click && c->last->ended && c->arm()) {
++            m_cancelButton.Content(make_icon_label(0xE711,L"Cancel"));
++            m_cancelButton.IsEnabled(false);
++            m_runButton.IsEnabled(true);
++            SetStatus(L"Next Send will reload and rebuild completed pairs");
++        }
++        return;
++    }
++    auto a=c->last;
++    if(a->ended || a->stopping) return;
++    const auto id=a->original.load(); // latched at admission, never resolve a newer target
++    const auto requested=uwp::now_ns();
++    bool accepted=id && c->owner->stop(id);
++    if(!accepted && a->envelope.at("events").size()>=100) return;
++    a->event("stop",{{"target_turn_id",id?cpu::Json(id):cpu::Json(nullptr)},
++                     {"accepted",accepted}},requested);
++    if(accepted) {
++        a->stopping=true;
++        m_cancelButton.IsEnabled(false);
++        SetStatus(L"Stopping — waiting for the worker and reads");
++    } else SetStatus(id?L"Turn already ending":L"Not admitted yet. Stop again when active.");
++}
++
++winrt::fire_and_forget MainPageController::SendCpu(std::wstring question) {
++    auto self=shared_from_this();
++    auto c=cpu_chat;
++    if(!c || c->closing || c->failed || m_is_running.load()) co_return;
++    // Explicit recovery requires a separate, labelled click after drain.
++    if(c->blocked && !c->recover) {
++        m_promptInput.Text(question);
++        SetStatus(L"Choose Recover, then Send");
++        co_return;
++    }
++    auto p=c->profile;
++    SetStatus(L"Verifying CPU chat and reading full history", StatusKind::Working);
++    auto a=std::make_shared<cpu::Attempt>(p,ui::ChatHistory::NewId(),c->instance,GetCurrentProcessId());
++    c->last=a;
++    c->quota();
++    auto permit=try_acquire_compute_job();
++    auto dispatcher=m_root.Dispatcher();
++    auto user=wstring_to_utf8(question);
++    const bool recover=c->recover;
++    SessionParams sp;
++    GenerateParams gp;
++    uwp::Turn result;
++    bool ready=false;
++    bool persisted=true, uncertain=false;
++    SetRunning(true);
++    m_settingsButton.IsEnabled(false);
++    m_historyButton.IsEnabled(false);
++    m_newChatButton.IsEnabled(false);
++    try {
++        if(!permit) { result.state=uwp::Turn::Busy; throw std::runtime_error("busy"); }
++        std::vector<ChatTurn> turns;
++        cpu::confirmed(m_current.messages,ui::MessageRole::User,ui::MessageRole::Assistant,
++            [&](const auto& u,const auto& reply){turns.push_back({u,reply});});
++        sp=cpu::params(p);
++        gp=cpu::generate(p,m_system_prompt,turns,user);
++        a->detail["pairs"]=turns.size();
++        a->detail["history_count"]=m_current.messages.size();
++        a->detail["chat_before"]=m_current.id;
++        a->detail["render_bytes"]=gp.prompt.size();
++        a->detail["recover"]=recover;
++        a->detail["before"]=recover?cpu::Json(nullptr):c->prior;
++        if(!c->save()) { uncertain=true; throw std::runtime_error("attempt journal"); }
++        // UI preview only. No user record is inserted until full-token fit
++        // and a terminal result. Re-render withdraws previews on refusal.
++        AddUserParagraph(question);
++        auto pending=std::make_shared<std::string>();
++        gp.on_token=[self,a,dispatcher,pending](std::string_view piece) {
++            pending->append(piece);
++            auto step=sse_utf8_step(*pending,false);
++            if(step.replace) throw std::runtime_error("invalid output");
++            if(!step.take) return;
++            auto text=pending->substr(0,step.take);
++            pending->erase(0,step.take);
++            dispatcher.RunAsync(CoreDispatcherPriority::Normal,[self,a,text]{
++                auto c=self->cpu_chat;
++                if(!c || c->last!=a || a->ended) return;
++                self->AppendOutput(utf8_to_wstring(text));
++                if(!a->ui && text.find_first_not_of(" \t\r\n")!=text.npos) {
++                    a->ui=true;
++                    a->event("ui_text"); // layout update only, never a compositor timestamp
++                    c->quota();
++                }
++            });
++        };
++        ready=true;
++    } catch(...) { result.result.error_msg="Busy or invalid CPU chat input"; }
++    if(ready) {
++        co_await winrt::resume_background();
++        try { result=c->owner->send(sp,gp,recover,&a->original); }
++        catch(...) { uncertain=true; }
++        co_await winrt::resume_foreground(dispatcher);
++    }
++    try {
++        const auto& m=result.metrics;
++        c->finish_submission(result);
++        if(m.turn_id) c->prior=cpu::totals(m);
++        if(result.state==uwp::Turn::Complete || result.partial) {
++            auto text=cpu::history_text(result);
++            if(text.size()!=result.result.output_text.size())
++                a->detail["truncated_invalid_utf8"]=true;
++            if(m.overflow || !m.prompt_count || m.prefill.accepted!=m.prompt_count)
++                throw std::logic_error("unconfirmed input");
++            auto updated=m_current;
++            if(updated.id.empty()) updated.id=ui::ChatHistory::NewId();
++            if(updated.title.empty()) updated.title=ui::ChatHistory::TitleFrom(user);
++            auto now=static_cast<int64_t>(std::time(nullptr));
++            updated.messages.push_back({ui::MessageRole::User,user,now,false,{}});
++            updated.messages.push_back({ui::MessageRole::Assistant,text,now,result.partial,{}});
++            persisted=m_history.Save(updated);
++            if(persisted) {
++                auto disk=m_history.Load(updated.id);
++                persisted=disk.id==updated.id && disk.messages.size()==updated.messages.size();
++                for(size_t i=0;persisted && i<disk.messages.size();++i) {
++                    const auto& l=disk.messages[i];
++                    const auto& r=updated.messages[i];
++                    persisted=l.role==r.role && l.content==r.content && l.partial==r.partial;
++                }
++            }
++            m_current=std::move(updated);
++        } else m_promptInput.Text(question);
++        RenderConversation();
++        a->detail["chat_after"]=m_current.id;
++        a->detail["persisted_pair"]=persisted && (result.state==uwp::Turn::Complete || result.partial);
++        c->quota();
++        a->finish(result,persisted);
++        c->failed=!c->save() || !persisted || uncertain;
++    } catch(...) { c->failed=true; }
++    SetRunning(false);
++    m_settingsButton.IsEnabled(true);
++    m_historyButton.IsEnabled(!c->failed);
++    m_newChatButton.IsEnabled(!c->failed);
++    m_runButton.IsEnabled(!c->failed && !c->blocked);
++    if(c->failed) SetStatus(L"Unconfirmed terminal or save — check history and export",StatusKind::Error);
++    else if(c->blocked) {
++        m_cancelButton.Content(make_icon_label(0xE72C,L"Recover"));
++        m_cancelButton.IsEnabled(true);
++        SetStatus(result.metrics.turn_id ? L"Turn drained. Recover to use completed pairs only." :
++                  L"Recovery not started. Choose Recover again.",StatusKind::Error);
++    } else if(result.metrics.overflow) SetStatus(L"Full conversation exceeds context. History unchanged.",StatusKind::Error);
++    else if(result.partial) SetStatus(L"Incomplete UTF-8 reply. Saved as partial.",StatusKind::Error);
++    else if(result.state==uwp::Turn::Complete) SetStatus(L"Saved",StatusKind::Success);
++    else SetStatus(L"CPU chat unavailable. No reply committed.",StatusKind::Error);
++}
++
++winrt::fire_and_forget MainPageController::QuitCpu() {
++    auto self=shared_from_this();
++    auto c=cpu_chat;
++    if(!c || c->closing || m_is_running.load()) co_return;
++    c->closing=true;
++    m_runButton.IsEnabled(false);
++    m_cancelButton.IsEnabled(false);
++    if(c->last) c->last->event("quit");
++    if(!c->save()) { SetStatus(L"Quit journal unavailable",StatusKind::Error); co_return; }
++    auto dispatcher=m_root.Dispatcher();
++    co_await winrt::resume_background();
++    c->owner.reset(); // joins coordinator after hub reset and Reader drain
++    co_await winrt::resume_foreground(dispatcher);
++    if(c->last) c->last->event("owner_closed");
++    if(!c->save()) { SetStatus(L"Close receipt unavailable",StatusKind::Error); co_return; }
++    winrt::Windows::UI::Xaml::Application::Current().Exit();
++}
++} // namespace xllama
+diff --git a/uwp/xllama.vcxproj b/uwp/xllama.vcxproj
+index 2d61dce..d81fa1b 100644
+--- a/uwp/xllama.vcxproj
++++ b/uwp/xllama.vcxproj
+@@ -48,6 +48,8 @@
+          (not #if), so each macro must be ABSENT — not 0 — when its backend is off.
+          ort: ORT only. llamacpp: llama only. unified: BOTH (runtime dispatch). -->
+     <XllamaOrtDefine Condition="'$(XllamaBackend)' != 'llamacpp'">XLLAMA_USE_ORT=1;</XllamaOrtDefine>
++    <XllamaMoeStreaming Condition="'$(XllamaMoeStreaming)' == ''">false</XllamaMoeStreaming>
++    <XllamaStreamDefine Condition="'$(XllamaMoeStreaming)' == 'true'">XLLAMA_UWP_READER=1;XLLAMA_MOE_STREAMING=1;</XllamaStreamDefine>
+     <XllamaLlamaDefine Condition="'$(XllamaBackend)' == 'llamacpp' or '$(XllamaBackend)' == 'unified'">XLLAMA_USE_LLAMA=1;</XllamaLlamaDefine>
+     <!-- Lane B in-process training rides on the llama.cpp backend (ggml-opt). -->
+     <XllamaDeviceTrainDefine Condition="'$(XllamaBackend)' == 'llamacpp' or '$(XllamaBackend)' == 'unified'">XLLAMA_DEVICE_TRAIN=1;</XllamaDeviceTrainDefine>
+@@ -134,7 +136,7 @@
+         NOMINMAX;
+         WIN32_LEAN_AND_MEAN;
+         _CRT_SECURE_NO_WARNINGS;
+-        XLLAMA_UWP=1;
++        XLLAMA_UWP=1;$(XllamaStreamDefine)
+         $(XllamaOrtDefine)
+         $(XllamaLlamaDefine)
+         $(XllamaDeviceTrainDefine)
+@@ -389,6 +391,9 @@
+   <ItemGroup>
+     <ClCompile Include="..\src\bridge\inference.cpp" />
+     <ClCompile Include="..\src\bridge\tensor_capture_eval.cpp" />
++    <ClCompile Condition="'$(XllamaMoeStreaming)' == 'true'" Include="..\src\bridge\moe_expert_stream.cpp" />
++    <ClCompile Condition="'$(XllamaMoeStreaming)' == 'true'" Include="..\src\bridge\uwp\windows_held_reader.cpp" />
++    <ClCompile Condition="'$(XllamaMoeStreaming)' == 'true'" Include="..\src\bridge\uwp\stream_owner.cpp" />
+     <ClCompile Include="..\src\bridge\session.cpp" />
+     <ClCompile Include="..\src\bridge\session_llama.cpp" />
+     <ClCompile Include="..\src\bridge\session_ort.cpp" />
+@@ -527,4 +532,16 @@
+   <Import Project="packages\Microsoft.ML.OnnxRuntimeGenAI.DirectML.0.14.1\build\native\Microsoft.ML.OnnxRuntimeGenAI.DirectML.targets"
+           Condition="Exists('packages\Microsoft.ML.OnnxRuntimeGenAI.DirectML.0.14.1\build\native\Microsoft.ML.OnnxRuntimeGenAI.DirectML.targets')" />
+ 
++  <Target Name="VerifyChatSelection" BeforeTargets="PrepareForBuild">
++    <ItemGroup>
++      <_StreamUnits Include="@(ClCompile)" Condition="'%(ClCompile.Filename)' == 'moe_expert_stream' or '%(ClCompile.Filename)' == 'windows_held_reader' or '%(ClCompile.Filename)' == 'stream_owner'" />
++    </ItemGroup>
++    <Error Condition="'$(XllamaExpectedStream)' != '' and '$(XllamaExpectedStream)' != '$(XllamaMoeStreaming)'" Text="UWP stream switch did not propagate" />
++    <Error Condition="'$(XllamaMoeStreaming)' == 'true' and ('$(XllamaBackend)' != 'unified' or '$(XllamaStoreSku)' == 'true' or '$(Platform)' != 'x64' or '@(_StreamUnits->Count())' != '3' or '$(XllamaStreamDefine)' != 'XLLAMA_UWP_READER=1;XLLAMA_MOE_STREAMING=1;')" Text="Incomplete CPU chat candidate" />
++    <Error Condition="'$(XllamaMoeStreaming)' != 'true' and ('$(XllamaStreamDefine)' != '' or '@(_StreamUnits->Count())' != '0')" Text="Unexpected stream components" />
++    <Message Importance="High" Text="CPU chat enabled=$(XllamaMoeStreaming) units=@(_StreamUnits)" />
++  </Target>
++  <Target Name="CheckStreamBackend" BeforeTargets="PrepareForBuild" Condition="'$(XllamaMoeStreaming)' == 'true'">
++    <Error Condition="'$(XllamaLlamaDefine)' == ''" Text="Expert streaming requires the llama backend and patches/moe." />
++  </Target>
+ </Project>

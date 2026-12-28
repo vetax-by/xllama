@@ -1,9 +1,9 @@
-name: Bounded diagnostics pinned unsigned UWP
+name: UA324 unified dev CPU streaming unsigned
 on:
   workflow_dispatch:
     inputs:
       source_lock_sha256:
-        description: Exact reviewed bounded source lock
+        description: Exact reviewed chat source identifier
         required: true
         type: string
 permissions:
@@ -13,17 +13,16 @@ concurrency:
   cancel-in-progress: false
 jobs:
   compile:
+    if: github.repository == 'vetax-by/xllama' && github.ref == 'refs/heads/build/ua324-uwp-unsigned-41ea8231' && github.run_attempt == '1'
     runs-on: windows-2022
     timeout-minutes: 45
     env:
+      SELECTED_SOURCE_LOCK: ${{ inputs.source_lock_sha256 }}
       GIT_CONFIG_COUNT: '2'
       GIT_CONFIG_KEY_0: core.autocrlf
       GIT_CONFIG_VALUE_0: 'false'
       GIT_CONFIG_KEY_1: core.eol
       GIT_CONFIG_VALUE_1: lf
-    defaults:
-      run:
-        shell: pwsh
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -32,29 +31,52 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: gianlucamazza/xllama
-          ref: 4db51522c850e62d0bb24234dfeb48e55f4017d7
+          ref: 4a498164da462bab08e0ad9141052399dd1c2c38
           persist-credentials: false
           submodules: false
           path: product
-      - name: Compose exact bounded native source on separate clean product
-        env:
-          SELECTED_SOURCE_LOCK: ${{ inputs.source_lock_sha256 }}
+      - name: Bind transport and reconstruct the reviewed product
+        shell: bash
+        working-directory: product
         run: |
-          python operator/ua50/bounded/prepare.py product $env:SELECTED_SOURCE_LOCK
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Compile selected base and trace D3D12 shaders without replacing pinned blobs
-        run: ./operator/ua50/bounded/compile_shaders.ps1 -Source product
-      - name: Windows SDK compile link and unsigned package
-        timeout-minutes: 36
+          set -euo pipefail
+          test "$SELECTED_SOURCE_LOCK" = 41ea8231fce7f48dfb6de7a5a1108d54c40f1b5ee0d8c9524bba121a0e5a3fe2
+          test "$(git -C ../operator rev-parse HEAD)" = "$GITHUB_SHA"
+          echo '6b70f5cf6b698d2fcca6d3cff65ab082a8a0c3de0e74036e4e635e2e049a72cb  ../operator/ua324/build_unsigned.ps1' | sha256sum -c -
+          echo '42fe10a75ee0a90a9881a09618bb6de9d7634d47cd06a295479e8c40dddef57f  ../operator/ua324/FULL.patch' | sha256sum -c -
+          test "$(git rev-parse HEAD)" = 4a498164da462bab08e0ad9141052399dd1c2c38
+          git apply --index ../operator/ua324/FULL.patch
+          test "$(git write-tree)" = 508ffa83020bff1775ccebf30149c98e602a94dd
+          test "$(git rev-parse :llama.cpp)" = 8642541b255bfb5dc39cd351a178be09013a55d6
+          git submodule update --init --depth 1 llama.cpp
+          test "$(git -C llama.cpp rev-parse HEAD)" = 8642541b255bfb5dc39cd351a178be09013a55d6
+          bash scripts/apply-llama-patches.sh
+          bash scripts/apply-moe-patches.sh --check-absent
+          bash scripts/apply-moe-patches.sh
+          bash scripts/apply-moe-patches.sh --check
+          git -C llama.cpp add -u
+          test "$(git -C llama.cpp write-tree)" = 822f2d5e35a9a7f1fb96d2930a438952b5eabcd9
+          echo "head=$GITHUB_SHA product=$(git write-tree) submodule=$(git -C llama.cpp rev-parse HEAD) patched=$(git -C llama.cpp write-tree)"
+          python scripts/check-uwp-sources.py
+          python scripts/check-bridge-sources.py
+      - name: Read and verify pinned public runtime DLLs
+        shell: bash
+        working-directory: product
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          & ./operator/ua50/build_unsigned.ps1 -Source product -Output result -Track patch
-          Copy-Item -LiteralPath "$env:GITHUB_WORKSPACE/product/BOUNDED-SHADER-RECEIPT.json" -Destination "$env:GITHUB_WORKSPACE/result/"
+          set -euo pipefail
+          bash scripts/download-vendor-pin.sh onnxruntime.dll vendor/onnxruntime-patched/win-x64 vendor/onnxruntime-patched/SHA256SUMS
+          bash scripts/download-vendor-pin.sh onnxruntime-genai.dll vendor/onnxruntime-genai-patched/win-x64 vendor/onnxruntime-genai-patched/SHA256SUMS
+      - name: Build Release x64 unified dev with moe_streaming=true and signing disabled
+        shell: pwsh
+        run: ./operator/ua324/build_unsigned.ps1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: bounded-unsigned-${{ github.run_id }}
-          path: result/
+          name: ua324-unsigned-${{ github.run_id }}
+          path: |
+            result/*.msix
+            result/BUILD-RECEIPT.json
           if-no-files-found: error
           retention-days: 1
           include-hidden-files: false
