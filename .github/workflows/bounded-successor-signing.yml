@@ -1,0 +1,62 @@
+name: Sign verified streaming Reader for x64
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: streaming-reader-signing
+  cancel-in-progress: false
+jobs:
+  sign-copy:
+    if: github.repository == 'vetax-by/xllama' && github.ref == 'refs/heads/sign/streaming-reader-2406da57' && github.run_attempt == '1'
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Fetch only the reviewed scripts and exact build archive
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import os, subprocess, hashlib, pathlib, sys
+          root = pathlib.Path(os.environ['RUNNER_TEMP'])
+          api = 'repos/vetax-by/xllama/'
+          def get(path, expected, out):
+              headers = ['-H','Accept: application/vnd.github.raw+json'] if path.startswith('contents/') else []
+              r = subprocess.run(['gh','api',*headers,api+path],
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=90)
+              if r.returncode or hashlib.sha256(r.stdout).hexdigest() != expected:
+                  sys.exit('Input download or digest refused')
+              with (root/out).open('xb') as f:
+                  f.write(r.stdout)
+          for filename, pin in {
+              'package.py': '684143ca4627d3dbac8ba7de9bb1140a656cfc28673906125b61c50d3f9dd44a',
+              'sign.ps1': '4b6f55be3f401376c9a994c101f9464cd5f2ab4e5e6e85b4fe9783a512e87681',
+          }.items():
+              get('contents/packaging/streaming/'+filename+'?ref='+os.environ['GITHUB_SHA'],pin,filename)
+          get('actions/artifacts/18088960952/zip','2b627b8f36377f9994e47a18ad12d14f28cc8cd334de378ac10e154f15904501','verified-input.zip')
+      - name: Repack version only and sign one copy and verify before export
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $temp = $env:RUNNER_TEMP
+          $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin/10.0.22621.0/x64'
+          $argsForSigner = @{
+            Archive = Join-Path $temp 'verified-input.zip'
+            PrivateRoot = Join-Path $temp 'private-copy'
+            Output = Join-Path $temp 'verified-output'
+            SdkBin = $sdk
+            PublicTrustScope = 'LocalMachine'
+          }
+          & (Join-Path $temp 'sign.ps1') @argsForSigner
+      - name: Export signed package, public certificate and receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: streaming-reader-signed-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/verified-output/xllama_1.16.0.1_x64_signed.msix
+            ${{ runner.temp }}/verified-output/xllama-dev.cer
+            ${{ runner.temp }}/verified-output/SIGNING-RECEIPT.json
+          if-no-files-found: error
+          retention-days: 1
+          include-hidden-files: false
