@@ -264,3 +264,8 @@ if ((Hash $cer) -ne $publicHash -or (Hash $package) -ne $signedHash) { throw 'ex
     private_key_exported=$false; repacked=$false; device_mutations=0
 } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $Output 'SIGNING-RECEIPT.json') -Encoding utf8NoBOM
 Write-SigningPhase END 'PUBLIC_EXPORT'
+} catch {
+    $originalSigningError = $_
+    Write-SigningFailure
+    throw $originalSigningError
+}

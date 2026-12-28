@@ -31,7 +31,7 @@ jobs:
                   f.write(r.stdout)
           for filename, pin in {
               'package.py': '424c0ac0821a821ce8a0ea1e7cba64621752e05d5cee280e9161d4eb493a0dc5',
-              'sign.ps1': '5ff9a897e3abee1dbd7609ece33a963ee41f7866c1dc327960f13b512484c5dc',
+              'sign.ps1': '6b59e51ba3c11edd487d15fbda375803f207bf92fb3b7a242e1156ab6ed92526',
           }.items():
               get('contents/packaging/streaming/'+filename+'?ref='+os.environ['GITHUB_SHA'],pin,filename)
           get('actions/artifacts/18037424867/zip','b7e91e2ee0e5a45cdc0071ae3b800ac081cfc2b3c0c2c3bb6c7bc8ad85edc505','verified-input.zip')
