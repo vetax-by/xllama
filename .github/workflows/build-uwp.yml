@@ -1,0 +1,83 @@
+name: Streaming Reader Windows build and signing
+run-name: Streaming Reader x64 native tests and signed UWP
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: streaming-reader-build-sign
+  cancel-in-progress: false
+jobs:
+  compile:
+    if: github.repository == 'vetax-by/xllama' && github.ref == 'refs/heads/build/streaming-reader-7a526682' && github.run_attempt == '1'
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      SELECTED_SOURCE_LOCK: '7a5266827b511c006f7ed8648a80a1ca6a437b58f2f4dd64210f8576bec10b7f'
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      GIT_CONFIG_KEY_1: core.eol
+      GIT_CONFIG_VALUE_1: lf
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          path: operator
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: gianlucamazza/xllama
+          ref: 4a498164da462bab08e0ad9141052399dd1c2c38
+          persist-credentials: false
+          submodules: false
+          path: product
+      - name: Bind transport and reconstruct the reviewed product
+        shell: bash
+        working-directory: product
+        run: |
+          set -euo pipefail
+          test "$SELECTED_SOURCE_LOCK" = 7a5266827b511c006f7ed8648a80a1ca6a437b58f2f4dd64210f8576bec10b7f
+          test "$(git -C ../operator rev-parse HEAD)" = "$GITHUB_SHA"
+          echo 'ba30f1544684b49e02619458970e85b72b0ed57e975f453ff55c6ba4b859ab98  ../operator/recipe/build.ps1' | sha256sum -c -
+          echo 'dd4f8cd04b2106f9f32c5c6da7d2eb9c1cfac2a60856252e738037966dc2c59e  ../operator/recipe/FULL.patch' | sha256sum -c -
+          test "$(git rev-parse HEAD)" = 4a498164da462bab08e0ad9141052399dd1c2c38
+          git apply --index --whitespace=error ../operator/recipe/FULL.patch
+          test "$(git write-tree)" = 4c102d76fd6e8be6d4ea3df6883debb30cdc71e4
+          test "$(git rev-parse :llama.cpp)" = 8642541b255bfb5dc39cd351a178be09013a55d6
+          git submodule update --init --depth 1 llama.cpp
+          test "$(git -C llama.cpp rev-parse HEAD)" = 8642541b255bfb5dc39cd351a178be09013a55d6
+          bash scripts/apply-llama-patches.sh
+          bash scripts/apply-moe-patches.sh --check-absent
+          bash scripts/apply-moe-patches.sh
+          bash scripts/apply-moe-patches.sh --check
+          git -C llama.cpp add -u
+          test "$(git -C llama.cpp write-tree)" = 822f2d5e35a9a7f1fb96d2930a438952b5eabcd9
+          echo "head=$GITHUB_SHA product=$(git write-tree) submodule=$(git -C llama.cpp rev-parse HEAD) patched=$(git -C llama.cpp write-tree)"
+          python scripts/check-uwp-sources.py
+          python scripts/check-bridge-sources.py
+      - name: Read and verify pinned public runtime DLLs
+        shell: bash
+        working-directory: product
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash scripts/download-vendor-pin.sh onnxruntime.dll vendor/onnxruntime-patched/win-x64 vendor/onnxruntime-patched/SHA256SUMS
+          bash scripts/download-vendor-pin.sh onnxruntime-genai.dll vendor/onnxruntime-genai-patched/win-x64 vendor/onnxruntime-genai-patched/SHA256SUMS
+      - name: Test Reader and stream owner, then build Release x64 unified dev with moe_streaming=true and sign verified revision 3
+        shell: pwsh
+        run: ./operator/recipe/build.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: streaming-reader-build-sign-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/verified-output/xllama_1.16.0.0_x64.msix
+            ${{ runner.temp }}/verified-output/xllama_1.16.0.3_x64.msix
+            ${{ runner.temp }}/verified-output/xllama_1.16.0.3_x64_signed.msix
+            ${{ runner.temp }}/verified-output/xllama-dev.cer
+            ${{ runner.temp }}/verified-output/BUILD-RECEIPT.json
+            ${{ runner.temp }}/verified-output/SIGNING-RECEIPT.json
+            ${{ runner.temp }}/verified-output/reader-tests.xml
+          if-no-files-found: error
+          retention-days: 1
+          include-hidden-files: false
